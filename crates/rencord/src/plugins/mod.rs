@@ -1,6 +1,7 @@
 //! Built-in Rencord plugins. To add one: implement [`crate::Plugin`] in a new
 //! module and register it in [`builtin`].
 
+mod anonymise_file_names;
 mod clear_urls;
 mod message_logger;
 pub mod message_select;
@@ -10,6 +11,7 @@ mod silent_typing;
 mod text_replace;
 mod unindent;
 
+pub use anonymise_file_names::AnonymiseFileNames;
 pub use clear_urls::ClearUrls;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
@@ -31,5 +33,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(TextReplace),
         Box::new(SendTimestamps),
         Box::new(Unindent),
+        Box::new(AnonymiseFileNames),
     ]
 }
