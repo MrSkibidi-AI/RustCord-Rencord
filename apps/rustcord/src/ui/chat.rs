@@ -2982,6 +2982,12 @@ impl RustCord {
     ) -> Option<Rect> {
         let t = &self.theme;
 
+        // A plugin translating this message keeps frames coming until it has
+        // an answer (see `Plugin::pending`).
+        if self.rencord.pending() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+
         if let Some(es) = editing.as_mut().filter(|e| e.msg == m.id) {
             let id = egui::Id::new(("edit", m.id.0));
             let has_focus = ui.memory(|mem| mem.has_focus(id));
@@ -3064,7 +3070,10 @@ impl RustCord {
                     ui.label(RichText::new(format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
                 });
             } else if !m.content.is_empty() && !link_only_media(m) {
-                self.render_markdown(ui, m, &m.content, color, forced, actions);
+                match self.rencord.render_message(m) {
+                    Some(text) => self.render_markdown(ui, m, &text, color, forced, actions),
+                    None => self.render_markdown(ui, m, &m.content, color, forced, actions),
+                }
             }
 
             // Forwarded message: "Forwarded" header, then the snapshot in a quote box.

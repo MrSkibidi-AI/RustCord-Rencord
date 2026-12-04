@@ -4,6 +4,7 @@
 mod anonymise_file_names;
 mod clear_urls;
 mod message_logger;
+mod message_translate;
 pub mod message_select;
 mod no_reply_mention;
 mod send_timestamps;
@@ -15,6 +16,7 @@ pub use anonymise_file_names::AnonymiseFileNames;
 pub use clear_urls::ClearUrls;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
+pub use message_translate::MessageTranslate;
 pub use no_reply_mention::NoReplyMention;
 pub use send_timestamps::SendTimestamps;
 pub use silent_typing::SilentTyping;
@@ -34,5 +36,6 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(SendTimestamps),
         Box::new(Unindent),
         Box::new(AnonymiseFileNames),
+        Box::new(MessageTranslate::new()),
     ]
 }

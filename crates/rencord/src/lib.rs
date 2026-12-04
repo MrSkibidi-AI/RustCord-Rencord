@@ -92,6 +92,19 @@ pub trait Plugin: Send {
         DeleteAction::Remove
     }
 
+    /// Text to show instead of the message's body, if the plugin wants to
+    /// replace it (e.g. a translation). Called every frame, so it must be
+    /// cheap and must not block.
+    fn render_message(&self, _cx: &Cx, _msg: &Message) -> Option<String> {
+        None
+    }
+
+    /// Whether `render_message` is waiting on background work. The client
+    /// keeps repainting while any plugin returns `true`.
+    fn pending(&self) -> bool {
+        false
+    }
+
     /// RustCord is about to send a typing indicator. Return `false` to suppress it.
     fn typing(&mut self, _cx: &Cx, _channel: Id) -> bool {
         true
@@ -322,6 +335,26 @@ impl Rencord {
             true
         });
         action
+    }
+
+    /// Replacement body text for a message, if an enabled plugin supplies one.
+    pub fn render_message(&self, msg: &Message) -> Option<String> {
+        let me = self.me;
+        self.entries.iter().filter(|e| e.enabled).find_map(|e| {
+            let cx = Cx { me, settings: &e.settings };
+            // A plugin that panics while rendering just shows nothing; the
+            // next mutating hook disables it.
+            catch_unwind(AssertUnwindSafe(|| e.plugin.render_message(&cx, msg)))
+                .ok()
+                .flatten()
+        })
+    }
+
+    /// Whether any enabled plugin is waiting on background work.
+    pub fn pending(&self) -> bool {
+        self.entries.iter().filter(|e| e.enabled).any(|e| {
+            catch_unwind(AssertUnwindSafe(|| e.plugin.pending())).unwrap_or(false)
+        })
     }
 
     pub fn typing(&mut self, channel: Id) -> bool {
