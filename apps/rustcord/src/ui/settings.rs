@@ -849,7 +849,7 @@ impl RustCord {
             let nav = Rect::from_min_max(pos2(side.left() + 13.0, search_rect.bottom() + 4.0), pos2(side.right() - 4.0, side.bottom() - 1.0));
             let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(Layout::top_down(Align::Min)));
             let mut logout = false;
-            ScrollArea::vertical().id_salt("settings_side").auto_shrink([false, false]).show(&mut sui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("settings_side").auto_shrink([false, false]).show(&mut sui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(8.0);
                 let mut first = true;
@@ -962,7 +962,7 @@ impl RustCord {
             let content = Rect::from_min_max(pos2(side.right(), modal.top() + 50.0), pos2(modal.right() - 4.0, modal.bottom() - 1.0));
             ui.data_mut(|d| d.insert_temp(tops_id(), Vec::<f32>::new()));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
-            ScrollArea::vertical().id_salt(("settings_content", self.settings_tab as u8)).auto_shrink([false, false]).show(&mut cui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt(("settings_content", self.settings_tab as u8)).auto_shrink([false, false]).show(&mut cui, |ui| {
                 let col = 696.0_f32.min(content.width() - 56.0);
                 let pad = ((content.width() - 12.0 - col) / 2.0).max(16.0);
                 ui.horizontal_top(|ui| {

@@ -578,7 +578,7 @@ impl RustCord {
                 let inner = Rect::from_min_max(pos2(right.left() + 24.0, right.top()), pos2(right.right() - 24.0, right.bottom()));
                 let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
                 rui.set_clip_rect(right.shrink(1.0));
-                ScrollArea::vertical().id_salt("badge_details").auto_shrink([false, false]).show(&mut rui, |ui| {
+                ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("badge_details").auto_shrink([false, false]).show(&mut rui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     ui.add_space(16.0 + 24.0);
                     let row = |ui: &mut Ui, h: f32| ui.allocate_exact_size(vec2(right.width(), h), Sense::hover()).0;

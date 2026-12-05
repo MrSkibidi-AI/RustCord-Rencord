@@ -48,7 +48,7 @@ impl RustCord {
         let mut menu: Option<(User, egui::Pos2)> = None;
         let mut need_more = false;
         let mut loaded_items = 0;
-        ScrollArea::vertical().id_salt(("members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt(("members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
             // Discord: rows exactly 44 px apart, each group heading 20 px below.
             ui.spacing_mut().item_spacing.y = 0.0;
             let Some(list) = list else {
@@ -228,7 +228,7 @@ impl RustCord {
                             });
                         });
                         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
-                        ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(420.0).show(ui, |ui| {
                             Frame::none().inner_margin(12.0).show(ui, |ui| {
                                 ui.set_width(416.0);
                                 if threads.is_empty() {
@@ -353,7 +353,7 @@ impl RustCord {
                             Some(Ok(list)) => {
                                 // (min_scrolled_height: the popout's own remembered
                                 // size must not keep a long list short.)
-                                ScrollArea::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
+                                ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
                                     ui.add_space(8.0);
                                     for m in list {
                                         let card = ui
@@ -569,7 +569,7 @@ impl RustCord {
                         Frame::none().fill(t.bg_tertiary).rounding(3.0).inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
                             ui.set_width(W - 32.0 - 24.0);
                             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-                            ScrollArea::vertical().id_salt("pin_confirm_preview").max_height(240.0).show(ui, |ui| {
+                            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("pin_confirm_preview").max_height(240.0).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 self.message_card_body(ui, m, &mut actions);
                             });
@@ -650,7 +650,7 @@ impl RustCord {
                         p.text(pos2(tab.center().x, tab.top() + 7.0), Align2::CENTER_CENTER, "Mentions", tab_font, brand);
                         p.rect_filled(Rect::from_min_max(pos2(tab.left(), tab.bottom() - 2.0), tab.right_bottom()), egui::Rounding { nw: 2.0, ne: 2.0, sw: 0.0, se: 0.0 }, brand);
                         p.hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
-                        ScrollArea::vertical().max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
+                        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(512.0).min_scrolled_height(512.0).auto_shrink([false, false]).show(ui, |ui| {
                             Frame::none().inner_margin(Margin { left: 16.0, right: 16.0, top: 16.0, bottom: 0.0 }).show(ui, |ui| {
                                 ui.set_width(528.0);
                                 match &result {
@@ -851,7 +851,7 @@ impl RustCord {
             });
         });
         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, t.border_subtle));
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(ui, |ui| {
             Frame::none().inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 match &result {

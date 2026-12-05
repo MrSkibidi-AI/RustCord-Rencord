@@ -651,6 +651,17 @@ pub fn animating() -> bool {
     ANIMATE.load(std::sync::atomic::Ordering::Relaxed) && !REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Click-and-drag scrolling in lists, turned on by the DragScroll plugin.
+static DRAG_SCROLL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_drag_scroll(on: bool) {
+    DRAG_SCROLL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn drag_scroll() -> bool {
+    DRAG_SCROLL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Settings → Accessibility → Reduced motion: nothing animates.
 pub static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Settings → Chat → "Play animated emoji" (Discord's animate_emoji).

@@ -4089,6 +4089,8 @@ impl eframe::App for RustCord {
         static ALWAYS_ANIMATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let always = *ALWAYS_ANIMATE.get_or_init(|| crate::diagnostics::dev_var_os("RUSTCORD_DEV_ANIMATE").is_some());
         crate::ui::set_animating(always || ctx.input(|i| i.focused));
+        // The DragScroll plugin opts lists back into click-and-drag scrolling.
+        crate::ui::set_drag_scroll(self.rencord.enabled(rencord::plugins::drag_scroll::ID).is_some());
         // Your place goes to disk 2 s after it last changed (and on exit).
         if self.nav_dirty.get().is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             self.save_nav();

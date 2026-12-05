@@ -97,7 +97,7 @@ impl RustCord {
                     ui.allocate_ui_with_layout(vec2(104.0, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(104.0);
                         ui.set_height(body_h);
-                        ScrollArea::vertical().id_salt("reactions_left").max_width(104.0).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+                        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("reactions_left").max_width(104.0).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                             ui.add_space(8.0);
                             for (i, r) in reactions.iter().enumerate() {
                                 let (row, resp) = ui.allocate_exact_size(vec2(104.0, 36.0), Sense::click());
@@ -130,7 +130,7 @@ impl RustCord {
                     ui.allocate_ui_with_layout(vec2(right_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.set_width(right_w);
                         ui.set_height(body_h);
-                        ScrollArea::vertical().id_salt(("reactions_right", selected)).max_width(right_w).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+                        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt(("reactions_right", selected)).max_width(right_w).max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                             let w = right_w;
                             match &users {
                                 None => {

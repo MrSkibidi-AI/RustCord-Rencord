@@ -348,7 +348,7 @@ impl RustCord {
                 .collect();
             // Ones you've started first, like Discord's "Suggested".
             quests.sort_by_key(|q| (!(q.enrolled() && !q.completed()), q.completed()));
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(20.0);
                 if !claimed_tab {
                     if let Some(a) = orbs_banner(ui) {
@@ -405,7 +405,7 @@ impl RustCord {
                 return;
             }
             let Some(Ok(shop)) = &self.shop else { return };
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(20.0);
                 for (ci, cat) in shop.categories.iter().enumerate() {
                     // Hero banner with the collection's logo.
@@ -486,7 +486,7 @@ impl RustCord {
         });
         let me = self.store.me.clone().unwrap_or_default();
         CentralPanel::default().frame(Frame::none().fill(t.bg_primary).inner_margin(Margin::symmetric(32.0, 0.0))).show_inside(ui, |ui| {
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(ui, |ui| {
                 ui.add_space(28.0);
                 // "GOOD EVENING," + you.
                 let hour = chrono::Timelike::hour(&chrono::Local::now());

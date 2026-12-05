@@ -1119,7 +1119,7 @@ impl RustCord {
             let Some(m) = self.guild_pages.members.as_mut() else { return };
             let roles: &[Role] = store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
             CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
-                ScrollArea::vertical().id_salt("gp_members_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("gp_members_scroll").auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(16.0);
                     let full = ui.available_width();
@@ -1472,7 +1472,7 @@ impl RustCord {
             }
         });
         CentralPanel::default().frame(Frame::none().fill(t.page(t.bg_primary))).show_inside(ui, |ui| {
-            ScrollArea::vertical().id_salt("gp_shop_scroll").auto_shrink([false, false]).show(ui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("gp_shop_scroll").auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let full = ui.available_width();
                 let w = (full - 48.0).min(920.0);
@@ -1672,7 +1672,7 @@ impl RustCord {
                 }
                 close |= close_button(ui, &t, pos2(bar.right() - 26.0, bar.center().y), "events_popup");
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
-                ScrollArea::vertical().id_salt("events_list").max_height(480.0).auto_shrink([false, true]).show(ui, |ui| {
+                ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("events_list").max_height(480.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     match &events {
                         None => {

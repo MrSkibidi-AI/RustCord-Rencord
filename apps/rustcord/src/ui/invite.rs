@@ -262,7 +262,7 @@ impl RustCord {
             let list = Rect::from_min_size(pos2(rect.left() + 1.0, search.bottom()), vec2(WIDTH - 2.0, list_h));
             ui.allocate_new_ui(egui::UiBuilder::new().max_rect(list), |ui| {
                 ui.set_clip_rect(list);
-                ScrollArea::vertical().id_salt("invite_list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
+                ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("invite_list").auto_shrink([false, false]).max_height(list_h).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(12.0);
                     // "Invite to Server ⌄" (toggles the list).

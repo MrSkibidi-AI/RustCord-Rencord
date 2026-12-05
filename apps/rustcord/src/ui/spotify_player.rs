@@ -426,7 +426,7 @@ impl RustCord {
                         ui.label(egui::RichText::new("No playlists on your Spotify.").size(13.0).color(t.text_muted));
                     }
                     Some(Ok(list)) => {
-                        ScrollArea::vertical().max_height(rows).min_scrolled_height(rows).show(ui, |ui| {
+                        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(rows).min_scrolled_height(rows).show(ui, |ui| {
                             for pl in list {
                                 let (r, resp) = ui.allocate_exact_size(vec2(260.0, 40.0), Sense::click());
                                 if resp.hovered() {

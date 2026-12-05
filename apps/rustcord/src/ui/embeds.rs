@@ -1278,7 +1278,7 @@ impl RustCord {
                 .show(ui, |ui| {
                     ui.set_width(w - 2.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    egui::ScrollArea::vertical().max_height(list_h - 2.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(list_h - 2.0).show(ui, |ui| {
                         ui.set_width(w - 2.0);
                         if c.options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());

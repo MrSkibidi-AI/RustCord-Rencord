@@ -395,7 +395,7 @@ impl RustCord {
                     });
                     return;
                 }
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if tab == FriendsTab::Pending && received > 0 || tab != FriendsTab::Pending {
                         section(ui, title(if tab == FriendsTab::Pending { received } else { rows.len() }));
@@ -734,7 +734,7 @@ impl RustCord {
         let now = now_ms();
         let mut ticking = false;
         let mut shown_parties: Vec<String> = Vec::new();
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for v in &voice {
                 if let Some(a) = self.voice_card(ui, t, v) {
@@ -1099,7 +1099,7 @@ impl RustCord {
                 });
                 return;
             }
-            ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for c in &reqs {
                     let user = c.recipients.first().cloned().unwrap_or_default();

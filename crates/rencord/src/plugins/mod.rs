@@ -4,6 +4,7 @@
 mod anonymise_file_names;
 mod auto_compress;
 mod clear_urls;
+pub mod drag_scroll;
 mod message_logger;
 mod message_translate;
 pub mod message_select;
@@ -16,6 +17,7 @@ mod unindent;
 pub use anonymise_file_names::AnonymiseFileNames;
 pub use auto_compress::AutoCompress;
 pub use clear_urls::ClearUrls;
+pub use drag_scroll::DragScroll;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
 pub use message_translate::MessageTranslate;
@@ -39,6 +41,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(Unindent),
         Box::new(AnonymiseFileNames),
         Box::new(AutoCompress),
+        Box::new(DragScroll),
         Box::new(MessageTranslate::new()),
     ]
 }

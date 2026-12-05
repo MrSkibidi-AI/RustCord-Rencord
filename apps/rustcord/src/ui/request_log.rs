@@ -235,7 +235,7 @@ impl RustCord {
                 ui.label(RichText::new(empty).size(14.0).color(t.text_muted));
                 return;
             }
-            ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show_rows(ui, ROW, rows.len(), |ui, range| {
                 for e in &rows[range] {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, ROW), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

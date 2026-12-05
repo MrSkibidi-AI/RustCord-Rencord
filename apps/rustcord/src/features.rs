@@ -955,6 +955,7 @@ impl RustCord {
             return;
         }
         let mut upload = discord::model::Upload { filename: name, data };
+        let before = size;
         if !self.rencord.before_upload(channel, &mut upload) {
             return;
         }
@@ -964,6 +965,9 @@ impl RustCord {
             discord::model::UploadData::Memory(b) => b.len() as u64,
             discord::model::UploadData::Disk(p) => std::fs::metadata(p).map_or(size, |m| m.len()),
         };
+        if size < before {
+            self.toast(format!("Compressed {name} to {}", crate::ui::human_size(size)), false);
+        }
         let list = self.uploads.entry(channel).or_default();
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1094,6 +1098,17 @@ impl RustCord {
     /// Whether you may pin and unpin in `channel`: always in DMs and group
     /// DMs; in a server with Manage Messages or Discord's newer Pin Messages
     /// (the channel's overwrites applied when RustCord knows them).
+    /// Manage Messages in a server channel: moderators can delete anyone's.
+    pub fn can_moderate(&self, channel: Id) -> bool {
+        const MANAGE_MESSAGES: u64 = 1 << 13;
+        let Some(ch) = self.store.channels.get(&channel) else { return false };
+        let Some(guild) = ch.guild_id else { return false };
+        match self.store.channel_perms(ch) {
+            Some(p) => p & MANAGE_MESSAGES != 0,
+            None => self.store.has_perm(guild, MANAGE_MESSAGES),
+        }
+    }
+
     pub fn can_pin(&self, channel: Id) -> bool {
         const MANAGE_MESSAGES: u64 = 1 << 13;
         const PIN_MESSAGES: u64 = 1 << 51;

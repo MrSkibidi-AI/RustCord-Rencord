@@ -384,7 +384,7 @@ impl RustCord {
                     close |= xb.on_hover_cursor(CursorIcon::PointingHand).clicked();
                     ui.add_space(24.0);
 
-                    egui::ScrollArea::vertical().max_height((screen.height() - 280.0).max(160.0)).show(ui, |ui| {
+                    egui::ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height((screen.height() - 280.0).max(160.0)).show(ui, |ui| {
                         ui.set_width(w);
                         warning(ui, &t, &modal.app_name);
                         let mut focus = std::mem::take(&mut modal.focus);
@@ -674,7 +674,7 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
                 ui.add_space(4.0);
                 Frame::none().fill(t.bg_floating).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    egui::ScrollArea::vertical().id_salt(("bot_modal_options", index)).max_height(200.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt(("bot_modal_options", index)).max_height(200.0).show(ui, |ui| {
                         for o in options.iter() {
                             let on = picked.contains(&o.value);
                             let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), if o.description.is_some() { 56.0 } else { 40.0 }), Sense::click());

@@ -452,7 +452,7 @@ fn landing(ui: &mut Ui, t: &Theme, m: Rect) -> Option<Act> {
     let footer = Rect::from_min_max(pos2(m.left() + 1.0, m.bottom() - 105.0), pos2(m.right() - 1.0, m.bottom() - 1.0));
     let list = Rect::from_min_max(pos2(m.left() + 1.0, m.top() + 128.0), pos2(m.right() - 1.0, footer.top()));
     let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list));
-    ScrollArea::vertical().id_salt("add_server_templates").max_height(list.height()).auto_shrink([false, false]).show(&mut lui, |ui| {
+    ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("add_server_templates").max_height(list.height()).auto_shrink([false, false]).show(&mut lui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let row = |ui: &mut Ui, h: f32| ui.allocate_exact_size(vec2(list.width(), h), Sense::hover()).0;
         row(ui, 8.0);

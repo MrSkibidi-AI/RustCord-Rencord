@@ -71,7 +71,7 @@ impl RustCord {
         let me = self.store.me_id();
         let mut open: Option<(User, egui::Pos2)> = None;
         let mut invite = false;
-        ScrollArea::vertical().id_salt(("group_members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt(("group_members", ch.0)).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(20.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -279,7 +279,7 @@ impl RustCord {
             ui.add_space(12.0);
 
             // The friends.
-            ScrollArea::vertical().id_salt("group_invite_list").max_height(340.0).min_scrolled_height(340.0_f32.min(48.0 * candidates.len().max(1) as f32)).show(ui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("group_invite_list").max_height(340.0).min_scrolled_height(340.0_f32.min(48.0 * candidates.len().max(1) as f32)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if candidates.is_empty() {
                     let (r, _) = ui.allocate_exact_size(vec2(DIALOG_W, 48.0), Sense::hover());

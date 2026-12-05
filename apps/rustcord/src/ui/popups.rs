@@ -256,7 +256,7 @@ impl RustCord {
                 ui.add_space(8.0);
                 ui.add(TextEdit::singleline(&mut f.search).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(8.0, 7.0)));
                 ui.add_space(8.0);
-                ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                     for (id, label, sub, avatar, dm) in &dests {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

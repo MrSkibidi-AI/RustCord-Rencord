@@ -396,7 +396,7 @@ impl RustCord {
             let size = vec2(MIN_TILE_W, MIN_TILE_W * 9.0 / 16.0);
             let cols = (((area.width() + TILE_GAP) / (size.x + TILE_GAP)).floor() as usize).max(1);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
-            egui::ScrollArea::vertical().id_salt("call_tiles").auto_shrink([false, false]).show(&mut child, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("call_tiles").auto_shrink([false, false]).show(&mut child, |ui| {
                 let rows = n.div_ceil(cols);
                 let row_w = cols as f32 * size.x + (cols - 1) as f32 * TILE_GAP;
                 let (space, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (size.y + TILE_GAP)), Sense::hover());

@@ -288,7 +288,7 @@ impl RustCord {
                         volume_done = done;
                     }
                     ui.add_space(8.0);
-                    ScrollArea::vertical().id_salt("soundboard_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("soundboard_scroll").auto_shrink([false, false]).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                         let mut section = |ui: &mut Ui, title: &str, icon_url: Option<String>, glyph: Option<&str>, sounds: Vec<&Sound>| {
                             let sounds: Vec<&Sound> = sounds.into_iter().filter(|s| matches(s)).collect();

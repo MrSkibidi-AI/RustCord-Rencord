@@ -1057,7 +1057,7 @@ impl RustCord {
                     });
                     ui.add_space(10.0);
                     // Sources.
-                    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
+                    egui::ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(300.0).auto_shrink([false, true]).show(ui, |ui| match &pk.sources {
                         None => {
                             ui.add_space(40.0);
                             ui.vertical_centered(|ui| ui.spinner());

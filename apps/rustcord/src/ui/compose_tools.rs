@@ -1256,7 +1256,7 @@ impl RustCord {
             // Commands.
             let list = Rect::from_min_max(pos2(rail_rect.right() + 8.0, rect.top() + 8.0), pos2(rect.right() - 8.0, rect.bottom() - 8.0));
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
-            ScrollArea::vertical().auto_shrink([false, false]).show(&mut lui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).auto_shrink([false, false]).show(&mut lui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if shown.is_empty() {
                     ui.add_space(20.0);

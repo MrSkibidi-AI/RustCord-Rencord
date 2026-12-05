@@ -32,6 +32,7 @@ pub enum UiAction {
     React { channel: Id, msg: Id, emoji: ReactionEmoji },
     Reply { channel: Id, msg: Id },
     StartEdit { channel: Id, msg: Id },
+    Delete { channel: Id, msg: Id },
     Forward { channel: Id, msg: Id },
     OpenPicker { channel: Id, msg: Id, pos: Pos2 },
     OpenProfile { user: Box<User>, guild: Option<Id>, pos: Pos2 },
@@ -96,9 +97,9 @@ fn jump_id(ch: Id) -> egui::Id {
 
 fn message_scroll_area(ch: Id, follow_bottom: bool) -> ScrollArea {
     ScrollArea::vertical()
+        // Desktop: dragging selects text. The DragScroll plugin flips this.
+        .drag_to_scroll(crate::ui::drag_scroll())
         .id_salt(("messages", ch.0))
-        // Dragging selects text, like a desktop app; the wheel still scrolls.
-        .drag_to_scroll(false)
         .stick_to_bottom(follow_bottom)
         .animated(follow_bottom)
         .auto_shrink([false, false])
@@ -1264,6 +1265,7 @@ impl RustCord {
             }
             UiAction::Reply { channel, msg } => self.start_reply(channel, msg),
             UiAction::StartEdit { channel, msg } => self.start_edit(channel, msg),
+            UiAction::Delete { channel, msg } => self.delete_message(channel, msg),
             UiAction::Forward { channel, msg } => self.start_forward(channel, msg),
             UiAction::AudioToggle(url) => self.audio_toggle(&url),
             UiAction::AudioSeek(url, f) => self.audio.seek(&url, f),
@@ -2060,10 +2062,12 @@ impl RustCord {
             Reply,
             Forward,
             Edit,
+            Delete,
             More,
         }
         let t = &self.theme;
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        let shift = ui.input(|i| i.modifiers.shift);
         let mut tools = Vec::new();
         let quick = self.quick_reactions(3);
         if live {
@@ -2076,6 +2080,10 @@ impl RustCord {
             if Some(m.author.id) == me {
                 tools.push(Tool::Edit);
             }
+        }
+        // Hold Shift for the destructive extras (Discord keeps them in the menu).
+        if shift && !m.meta.deleted && (Some(m.author.id) == me || m.meta.failed || (live && self.can_moderate(m.channel_id))) {
+            tools.push(Tool::Delete);
         }
         tools.push(Tool::More);
 
@@ -2121,6 +2129,10 @@ impl RustCord {
                 Tool::Edit => {
                     glyph(icon::EDIT);
                     ("Edit", UiAction::StartEdit { channel: m.channel_id, msg: m.id })
+                }
+                Tool::Delete => {
+                    glyph(icon::DELETE);
+                    ("Delete", UiAction::Delete { channel: m.channel_id, msg: m.id })
                 }
                 Tool::More => {
                     glyph(icon::MORE);
@@ -3800,17 +3812,19 @@ impl RustCord {
         let silent_on = silent_typing.is_some_and(|i| self.rencord.entries()[i].settings.bool("enabled"));
 
         let id = egui::Id::new(("composer", ch.0));
-        // Typing works without clicking the box first: a character typed while
-        // nothing else has focus takes focus back (clicking off only parks it).
-        let typed_unfocused = self.compose.blurred == Some(ch)
+        // Typing works without clicking the box first: a character typed, or a
+        // paste, while nothing else has focus takes focus back. `paste_key`
+        // also covers files, which come with no text paste event.
+        let had_focus = ui.memory(|m| m.has_focus(id));
+        let wants_focus = !had_focus
             && !self.composer_overlay()
             && self.editing.is_none()
             && self.context_menu.is_none()
             && ui.memory(|m| m.focused().is_none())
-            && ui.input(|i| i.focused && i.events.iter().any(|e| {
+            && ui.input(|i| i.focused && (self.compose.paste_key || i.events.iter().any(|e| {
                 matches!(e, egui::Event::Paste(_)) || matches!(e, egui::Event::Text(t) if !t.is_empty())
-            }));
-        if typed_unfocused {
+            })));
+        if wants_focus {
             self.compose.blurred = None;
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -3866,9 +3880,34 @@ impl RustCord {
         let pasting = focused && (self.compose.paste_key || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
         if pasting {
             self.compose.paste_key = false;
-            if let Some(clip) = crate::clipboard::read_attachments() {
-                ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
-                self.add_clip(ch, clip);
+            match crate::clipboard::read_attachments() {
+                Some(clip) => {
+                    ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                    self.add_clip(ch, clip);
+                }
+                // A text paste that only focused the box this frame: the text
+                // box was not focused when the events began, so insert it here.
+                None if !had_focus => {
+                    let text = ui.input_mut(|i| {
+                        let mut text = String::new();
+                        i.events.retain(|e| match e {
+                            egui::Event::Paste(t) => {
+                                text.push_str(t);
+                                false
+                            }
+                            _ => true,
+                        });
+                        text
+                    });
+                    if !text.is_empty() {
+                        draft.push_str(&text);
+                        if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
+                            st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(draft.chars().count()))));
+                            TextEdit::store_state(ui.ctx(), id, st);
+                        }
+                    }
+                }
+                None => {}
             }
         }
         // An emoji is one thing to the keyboard, like Discord: Backspace / Delete
@@ -3921,7 +3960,7 @@ impl RustCord {
             .show(ui, |ui| {
                 // Pending uploads tray.
                 if let Some(list) = self.uploads.get(&ch).filter(|l| !l.is_empty()) {
-                    ScrollArea::horizontal().id_salt(("uploads", ch.0)).show(ui, |ui| {
+                    ScrollArea::horizontal().drag_to_scroll(crate::ui::drag_scroll()).id_salt(("uploads", ch.0)).show(ui, |ui| {
                         ui.vertical(|ui| {
                             ui.add_space(20.0);
                             ui.horizontal(|ui| {
@@ -4467,11 +4506,7 @@ impl RustCord {
         let can_pin = self.can_pin(cm.channel);
         let can_react = self.can_add_reactions(cm.channel);
         // Moderators (Manage Messages in the channel) delete anyone's messages.
-        const MANAGE_MESSAGES: u64 = 1 << 13;
-        let moderates = self.store.channels.get(&cm.channel).and_then(|c| Some((c.guild_id?, self.store.channel_perms(c)))).is_some_and(|(g, p)| match p {
-            Some(p) => p & MANAGE_MESSAGES != 0,
-            None => self.store.has_perm(g, MANAGE_MESSAGES),
-        });
+        let moderates = self.can_moderate(cm.channel);
         let plugin_actions = self.rencord.message_actions(&m);
         let quick: Vec<String> = self.quick_reactions(4);
 

@@ -1591,7 +1591,7 @@ impl RustCord {
             ui.painter().rect_filled(content, 0.0, t.bg_primary);
 
             let mut sui = ui.new_child(UiBuilder::new().max_rect(side).layout(Layout::top_down(Align::Min)));
-            ScrollArea::vertical().id_salt("ss_sidebar").auto_shrink([false, false]).drag_to_scroll(false).show(&mut sui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt("ss_sidebar").auto_shrink([false, false]).show(&mut sui, |ui| {
                 ui.add_space(60.0);
                 ui.horizontal(|ui| {
                     ui.add_space((side_w - 218.0).max(0.0) + 20.0 - ui.spacing().item_spacing.x);
@@ -1606,7 +1606,7 @@ impl RustCord {
 
             let mut cui = ui.new_child(UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
             let key = (st.page, st.role_sel.is_some());
-            ScrollArea::vertical().id_salt(("ss_content", key)).auto_shrink([false, false]).drag_to_scroll(false).show(&mut cui, |ui| {
+            ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).id_salt(("ss_content", key)).auto_shrink([false, false]).show(&mut cui, |ui| {
                 ui.add_space(60.0);
                 ui.horizontal(|ui| {
                     ui.add_space(40.0 - ui.spacing().item_spacing.x);
@@ -3343,7 +3343,7 @@ fn add_overwrite_popover(
                         ui.painter().text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tag, FontId::proportional(12.0), t.text_muted);
                         (r, resp)
                     };
-                    ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(300.0).show(ui, |ui| {
                         let roles: Vec<_> = roles.iter().filter(|r| q.is_empty() || r.name.to_lowercase().contains(&q)).collect();
                         let members: Vec<_> = members
                             .iter()

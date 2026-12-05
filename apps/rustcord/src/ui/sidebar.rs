@@ -553,7 +553,7 @@ impl RustCord {
         // one is scrolled out of view).
         let mut mention_rects: Vec<Rect> = Vec::new();
         // No drag-to-scroll (Discord's rail has none): a drag moves a server or folder.
-        let scroll = ScrollArea::vertical()
+        let scroll = ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll())
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
             .auto_shrink([false, false])
             .drag_to_scroll(false)
@@ -1099,7 +1099,7 @@ impl RustCord {
         let (new_scroll_y, list_rect) = CentralPanel::default()
             .frame(Frame::none().fill(if banner.is_some() { Color32::TRANSPARENT } else { t.page(t.bg_secondary) }))
             .show_inside(ui, |ui| {
-                let mut area = ScrollArea::vertical()
+                let mut area = ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll())
                     .id_salt(("channel_list", list_of))
                     .auto_shrink([false, false])
                     .max_height((ui.available_height() - list_gap).max(0.0));
@@ -1894,6 +1894,9 @@ impl RustCord {
         if let Some(Err(e)) = self.api_take("dm-pin") {
             self.toast(format!("Couldn't save the pin: {e}"), true);
         }
+        if let Some(Err(e)) = self.api_take("dm-mute") {
+            self.toast(format!("Couldn't save the mute: {e}"), true);
+        }
         let Some((id, at, opened)) = self.dm_menu else { return };
         let Some(chan) = self.store.channels.get(&id) else {
             self.dm_menu = None;
@@ -1908,6 +1911,7 @@ impl RustCord {
         let unread = self.store.is_unread(id);
         let nickname_row = person.as_ref().and_then(|u| self.friend_nickname_row(u.id));
         let mut pick: Option<u8> = None;
+        let muted = self.store.muted_channels.contains(&id);
         let area = egui::Area::new(egui::Id::new("dm_menu")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
             // Discord's DM menu (2026-11-22): "Mark As Read" alone, then Pin,
             // the person's / group's rows, and the ID row with its icon on the left.
@@ -1928,6 +1932,7 @@ impl RustCord {
                 }
                 super::ctx_separator(ui, &t);
                 row(ui, Some(icon::PIN), if is_pinned { "Unpin" } else { "Pin" }, false, true, 1);
+                row(ui, Some(if muted { icon::BELL } else { icon::BELL_SLASH }), if muted { "Unmute" } else { "Mute" }, false, true, 9);
                 super::ctx_separator(ui, &t);
                 if person.is_some() {
                     row(ui, None, "Profile", false, true, 2);
@@ -1979,6 +1984,7 @@ impl RustCord {
                 }
             }
             Some(3) => self.start_dm_call(id),
+            Some(9) => self.mute_channel(id, if muted { None } else { Some(-1) }),
             Some(7) => {
                 if let Some(user) = &person {
                     self.open_friend_nickname(user.id);

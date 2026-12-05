@@ -764,7 +764,7 @@ impl RustCord {
                 super::ctx_menu_frame(&t).show(ui, |ui| {
                     ui.set_width(SUB_W - 16.0);
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    ScrollArea::vertical().drag_to_scroll(crate::ui::drag_scroll()).max_height(360.0).show(ui, |ui| {
                         for (id, role_name, color, on, enabled) in &role_rows {
                             let dot = if *color == 0 { t.interactive_normal } else { Color32::from_rgb((color >> 16) as u8, (color >> 8) as u8, *color as u8) };
                             let r = check_row(ui, &t, Some(dot), role_name, *on, *enabled);
