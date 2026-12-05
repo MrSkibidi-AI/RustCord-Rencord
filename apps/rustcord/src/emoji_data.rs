@@ -809,7 +809,7 @@ pub const SEARCH: &[(&str, &str, &str)] = &[
     ("😊", "smiling_face_with_closed_eyes", "blush eye eyes face glad satisfied smile smiling with"),
     ("😇", "halo", "angel angelic angels blessed face fairy fairytale fantasy halo happy innocent peaceful smile smiling spirit tale with"),
     ("🥰", "", "3 adore crush face heart hearts ily love romance smile smiling you with"),
-    ("😍", "smiling_face_with_heart_eyes", "143 bae eye face feels heart-eyes hearts ily kisses love romance romantic smile xoxo smiling with heart eyes"),
+    ("😍", "smiling_face_with_heart_eyes hearteyes", "143 bae eye face feels heart-eyes hearts ily kisses love romance romantic smile xoxo smiling with heart eyes"),
     ("🤩", "star-struck grinning_face_with_star_eyes", "excited eyes face grinning smile star starry-eyed wow struck"),
     ("😘", "blowing_a_kiss", "adorbs bae blowing face flirt heart ily kiss love lover miss muah romantic smooch xoxo you a"),
     ("😗", "kissing_face", "143 date dating face flirt ily kiss love smooch smooches xoxo you kissing"),

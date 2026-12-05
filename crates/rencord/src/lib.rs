@@ -14,7 +14,7 @@ pub mod theme;
 
 pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
 
-use discord::model::{Id, Message, OutgoingMessage};
+use discord::model::{Id, Message, OutgoingMessage, Upload};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -73,6 +73,12 @@ pub trait Plugin: Send {
 
     /// Called before a message is sent. Mutate it, or return `false` to cancel.
     fn before_send(&mut self, _cx: &Cx, _msg: &mut OutgoingMessage) -> bool {
+        true
+    }
+
+    /// Called when a file is attached to a message. Mutate the bytes or the
+    /// filename, or return `false` to skip this file.
+    fn before_upload(&mut self, _cx: &Cx, _channel: Id, _upload: &mut Upload) -> bool {
         true
     }
 
@@ -305,6 +311,10 @@ impl Rencord {
 
     pub fn before_send(&mut self, msg: &mut OutgoingMessage) -> bool {
         self.each(|p, cx| p.before_send(cx, msg))
+    }
+
+    pub fn before_upload(&mut self, channel: Id, upload: &mut Upload) -> bool {
+        self.each(|p, cx| p.before_upload(cx, channel, upload))
     }
 
     pub fn before_edit(&mut self, channel: Id, content: &mut String) -> bool {

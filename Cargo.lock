@@ -5375,6 +5375,7 @@ version = "0.4.44"
 dependencies = [
  "chrono",
  "discord",
+ "image",
  "log",
  "rand 0.9.5",
  "regex",

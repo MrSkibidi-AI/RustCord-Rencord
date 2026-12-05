@@ -97,6 +97,8 @@ fn jump_id(ch: Id) -> egui::Id {
 fn message_scroll_area(ch: Id, follow_bottom: bool) -> ScrollArea {
     ScrollArea::vertical()
         .id_salt(("messages", ch.0))
+        // Dragging selects text, like a desktop app; the wheel still scrolls.
+        .drag_to_scroll(false)
         .stick_to_bottom(follow_bottom)
         .animated(follow_bottom)
         .auto_shrink([false, false])
@@ -3717,6 +3719,20 @@ impl RustCord {
 
     // ---- composer -------------------------------------------------------
 
+    /// A popup or panel on top of the chat that keeps the composer out of focus.
+    fn composer_overlay(&self) -> bool {
+        self.settings_open
+            || self.shortcuts_open
+            || self.server_settings_is_open()
+            || self.full_profile.is_some()
+            || self.quest_video.is_some()
+            || self.compose.poll.is_some()
+            || self.compose.schedule_dialog.is_some()
+            || self.compose.expression.is_some()
+            || self.emoji_picker.is_some()
+            || self.compose.new_thread.is_some()
+    }
+
     pub(super) fn composer(&mut self, ui: &mut Ui, ch: Id, channel: &Channel, name: &str) {
         let t = self.theme.clone();
         // Where the composer's stack starts (the reply / command / schedule
@@ -3784,6 +3800,20 @@ impl RustCord {
         let silent_on = silent_typing.is_some_and(|i| self.rencord.entries()[i].settings.bool("enabled"));
 
         let id = egui::Id::new(("composer", ch.0));
+        // Typing works without clicking the box first: a character typed while
+        // nothing else has focus takes focus back (clicking off only parks it).
+        let typed_unfocused = self.compose.blurred == Some(ch)
+            && !self.composer_overlay()
+            && self.editing.is_none()
+            && self.context_menu.is_none()
+            && ui.memory(|m| m.focused().is_none())
+            && ui.input(|i| i.focused && i.events.iter().any(|e| {
+                matches!(e, egui::Event::Paste(_)) || matches!(e, egui::Event::Text(t) if !t.is_empty())
+            }));
+        if typed_unfocused {
+            self.compose.blurred = None;
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         if std::mem::take(&mut self.compose.focus_composer) {
             ui.memory_mut(|m| m.request_focus(id));
         }
@@ -4239,17 +4269,7 @@ impl RustCord {
         }
         // Otherwise keep the composer focused, like Discord, unless something else wants focus.
         let nothing_focused = ui.memory(|m| m.focused().is_none()) && self.compose.blurred != Some(ch);
-        let overlay = self.settings_open
-            || self.shortcuts_open
-            || self.server_settings_is_open()
-            || self.full_profile.is_some()
-            || self.quest_video.is_some()
-            || self.compose.poll.is_some()
-            || self.compose.schedule_dialog.is_some()
-            || self.compose.expression.is_some()
-            || self.emoji_picker.is_some()
-            || self.compose.new_thread.is_some();
-        if nothing_focused && !overlay && self.editing.is_none() && self.context_menu.is_none() {
+        if nothing_focused && !self.composer_overlay() && self.editing.is_none() && self.context_menu.is_none() {
             ui.memory_mut(|m| m.request_focus(id));
         }
 

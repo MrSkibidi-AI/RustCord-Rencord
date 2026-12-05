@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 chrono = "0.4"
 discord = { path = "../discord" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 log = "0.4"
 rand = "0.9"
 regex = "1"

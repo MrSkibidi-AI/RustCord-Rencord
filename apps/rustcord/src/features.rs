@@ -914,7 +914,7 @@ impl RustCord {
             }
             // ':' — try to read ":name:"
             let after = &rest[1..];
-            let len = after.find(':').filter(|&l| (2..=32).contains(&l));
+            let len = after.find(':').filter(|&l| (1..=32).contains(&l));
             match len {
                 Some(l) if !in_code && after[..l].chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-') => {
                     match lookup(&after[..l]) {
@@ -950,11 +950,21 @@ impl RustCord {
             self.toast("You don't have permission to attach files", true);
             return;
         }
-        let list = self.uploads.entry(channel).or_default();
-        if list.len() >= MAX_UPLOADS {
+        if self.uploads.get(&channel).map_or(0, Vec::len) >= MAX_UPLOADS {
             self.toast("You can upload up to 10 files at once.", true);
             return;
         }
+        let mut upload = discord::model::Upload { filename: name, data };
+        if !self.rencord.before_upload(channel, &mut upload) {
+            return;
+        }
+        let name = upload.filename;
+        let data = upload.data;
+        let size = match &data {
+            discord::model::UploadData::Memory(b) => b.len() as u64,
+            discord::model::UploadData::Disk(p) => std::fs::metadata(p).map_or(size, |m| m.len()),
+        };
+        let list = self.uploads.entry(channel).or_default();
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         list.push(PendingUpload {
