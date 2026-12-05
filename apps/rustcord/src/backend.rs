@@ -1667,10 +1667,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         }
                     }
                 }
+                let path = emoji.api_path();
+                log::info!("reaction: {path} add={add}");
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.react(channel, msg, &emoji, add).await {
-                        em.emit(Event::Error(format!("Couldn't update reaction: {e:#}")));
+                        em.emit(Event::Error(format!("Couldn't update reaction {path}: {e:#}")));
                     }
                 });
             }

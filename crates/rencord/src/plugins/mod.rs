@@ -6,7 +6,7 @@ pub mod auto_compress;
 mod clear_urls;
 pub mod drag_scroll;
 mod message_logger;
-mod message_translate;
+pub mod message_translate;
 pub mod more_reactions;
 pub mod message_select;
 mod no_reply_mention;

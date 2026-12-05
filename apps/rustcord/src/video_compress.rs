@@ -1,27 +1,35 @@
-//! Video compression for the AutoCompress plugin's "Compress a video…" button.
+//! Video compression for the AutoCompress plugin.
 //!
-//! Runs on a worker thread (a video takes minutes): either the local ffmpeg
-//! next to RustCord / on PATH, or CloudConvert with the key from the plugin
-//! settings. The result lands next to the original as `name-compressed.mp4`.
+//! Local mode targets a size, not a quality: with ffprobe it computes the
+//! bitrate that fits `target_mb` for the clip's length, picks the best
+//! resolution for that bitrate (1080p30 down to 360p24), and runs a two-pass
+//! H.265 encode. If even 360p at the minimum bitrate cannot fit, the clip is
+//! split into equal parts and each is encoded the same way.
+//!
+//! CloudConvert mode does the same size check after each conversion, stepping
+//! down the resolution until the result fits.
+//!
+//! Everything runs on a worker thread; the caller gets `Vec<PathBuf>` (one part
+//! normally, more when split).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 
-pub fn start(input: PathBuf, mode: String, key: String, scale: String) -> Receiver<Result<PathBuf, String>> {
+pub fn start(input: PathBuf, mode: String, key: String, scale: String, target_mb: f64) -> Receiver<Result<Vec<PathBuf>, String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let result = match mode.as_str() {
-            "online" => online(&input, &key),
-            _ => local(&input, &scale),
+            "online" => online(&input, &key, target_mb),
+            _ => local(&input, &scale, target_mb),
         };
         let _ = tx.send(result);
     });
     rx
 }
 
-/// Download ffmpeg (BtbN's Windows build) and put `ffmpeg.exe` in
-/// `%LOCALAPPDATA%\RustCord`. Runs on a worker thread.
+/// Download ffmpeg (BtbN's Windows build) and put `ffmpeg.exe` and
+/// `ffprobe.exe` in `%LOCALAPPDATA%\RustCord`. Runs on a worker thread.
 pub fn install_ffmpeg() -> Receiver<Result<PathBuf, String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -66,11 +74,13 @@ fn download_ffmpeg() -> Result<PathBuf, String> {
     if !status.success() {
         return Err("couldn't unpack the ffmpeg download".into());
     }
-    let found = find_file(&unpack, "ffmpeg.exe").ok_or("the download had no ffmpeg.exe")?;
-    let dest = dir.join("ffmpeg.exe");
-    std::fs::copy(&found, &dest).map_err(|e| format!("couldn't install ffmpeg: {e}"))?;
+    for name in ["ffmpeg.exe", "ffprobe.exe"] {
+        let found = find_file(&unpack, name).ok_or_else(|| format!("the download had no {name}"))?;
+        let dest = dir.join(name);
+        std::fs::copy(&found, &dest).map_err(|e| format!("couldn't install {name}: {e}"))?;
+    }
     let _ = std::fs::remove_dir_all(&unpack);
-    Ok(dest)
+    Ok(dir.join("ffmpeg.exe"))
 }
 
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -88,6 +98,47 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+pub fn find_ffmpeg() -> Option<PathBuf> {
+    for dir in tool_dirs() {
+        for name in ["ffmpeg.exe", "ffmpeg"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok() {
+        return Some(PathBuf::from("ffmpeg"));
+    }
+    None
+}
+
+fn find_ffprobe() -> Option<PathBuf> {
+    for dir in tool_dirs() {
+        for name in ["ffprobe.exe", "ffprobe"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if Command::new("ffprobe").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok() {
+        return Some(PathBuf::from("ffprobe"));
+    }
+    None
+}
+
+fn tool_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        dirs.push(dir);
+    }
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(base).join("RustCord"));
+    }
+    dirs
+}
+
 fn output_path(input: &Path) -> PathBuf {
     let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
     let mut out = input.with_file_name(format!("{stem}-compressed.mp4"));
@@ -99,46 +150,196 @@ fn output_path(input: &Path) -> PathBuf {
     out
 }
 
-fn local(input: &Path, scale: &str) -> Result<PathBuf, String> {
+fn part_path(input: &Path, index: usize, parts: usize) -> PathBuf {
+    let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+    let mut out = input.with_file_name(format!("{stem}-part{index}of{parts}.mp4"));
+    let mut n = 2;
+    while out.exists() {
+        out = input.with_file_name(format!("{stem}-part{index}of{parts}-{n}.mp4"));
+        n += 1;
+    }
+    out
+}
+
+struct Probe {
+    duration: f64,
+    width: u32,
+    height: u32,
+}
+
+fn probe(input: &Path) -> Result<Probe, String> {
+    let ffprobe = find_ffprobe().ok_or("ffprobe.exe not found — reinstall ffmpeg in AutoCompress settings")?;
+    let output = Command::new(&ffprobe)
+        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(input)
+        .output()
+        .map_err(|e| format!("couldn't run ffprobe: {e}"))?;
+    if !output.status.success() {
+        return Err("ffprobe couldn't read that video".into());
+    }
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| format!("ffprobe: {e}"))?;
+    let duration = json["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .or_else(|| {
+            json["streams"]
+                .as_array()?
+                .iter()
+                .find(|s| s["codec_type"] == "video")
+                .and_then(|s| s["duration"].as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+        })
+        .filter(|d| *d > 0.5)
+        .ok_or("couldn't read the video's length")?;
+    let video = json["streams"].as_array().and_then(|streams| streams.iter().find(|s| s["codec_type"] == "video"));
+    let width = video.and_then(|s| s["width"].as_u64()).unwrap_or(1920) as u32;
+    let height = video.and_then(|s| s["height"].as_u64()).unwrap_or(1080) as u32;
+    Ok(Probe { duration, width, height })
+}
+
+/// Pick the best (width, height, fps, audio kbps) for a total bitrate.
+fn ladder(source_w: u32, source_h: u32, total_kbps: f64) -> (u32, u32, u32, u32) {
+    let (mut w, mut h, fps, audio) = if total_kbps >= 4200.0 {
+        (1920, 1080, 30, 128)
+    } else if total_kbps >= 1800.0 {
+        (1280, 720, 30, 96)
+    } else if total_kbps >= 600.0 {
+        (854, 480, 24, 64)
+    } else {
+        (640, 360, 24, 48)
+    };
+    if source_h < h {
+        h = source_h;
+        w = (source_w as f64 * (h as f64 / source_h as f64)).round() as u32;
+    }
+    if source_w < w {
+        w = source_w;
+        h = (source_h as f64 * (w as f64 / source_w as f64)).round() as u32;
+    }
+    (even(w.max(64)), even(h.max(64)), fps, audio)
+}
+
+fn even(n: u32) -> u32 {
+    n & !1
+}
+
+fn local(input: &Path, scale: &str, target_mb: f64) -> Result<Vec<PathBuf>, String> {
     let ffmpeg = find_ffmpeg().ok_or("ffmpeg.exe not found — click \"Install ffmpeg\" below, put it next to rustcord.exe, or add it to PATH")?;
-    let out = output_path(input);
-    let factor = scale.parse::<f64>().unwrap_or(100.0) / 100.0;
-    let mut command = Command::new(&ffmpeg);
-    command.arg("-y").arg("-i").arg(input);
-    if factor < 0.999 {
-        command.args(["-vf", &format!("scale=trunc(iw*{factor:.4}/2)*2:trunc(ih*{factor:.4}/2)*2")]);
+    let probe = probe(input)?;
+    let cap = scale.parse::<f64>().unwrap_or(100.0).clamp(10.0, 100.0) / 100.0;
+    let target_bits = target_mb.max(0.5) * 1024.0 * 1024.0 * 8.0;
+    let total_kbps = target_bits / probe.duration / 1000.0;
+    let (mut width, mut height, fps, mut audio) = ladder(probe.width, probe.height, total_kbps);
+    if cap < 0.999 {
+        width = even((width as f64 * cap) as u32).max(64);
+        height = even((height as f64 * cap) as u32).max(64);
+    }
+    // 4% for the container and the 2-pass target; keep ~9.4, not 3.
+    let mut video_kbps = (total_kbps * 0.96 - audio as f64).max(60.0);
+
+    // A very long clip cannot fit at 360p: split it into equal parts.
+    let min_kbps = 260.0;
+    let parts = if video_kbps < min_kbps {
+        ((min_kbps / video_kbps).ceil() as usize).clamp(2, 10)
+    } else {
+        1
+    };
+    if parts > 1 {
+        audio = 48;
+        video_kbps = (total_kbps * parts as f64 * 0.96 - audio as f64).max(60.0);
+    }
+
+    let mut outputs = Vec::new();
+    let segment = probe.duration / parts as f64;
+    for part in 0..parts {
+        let out = if parts == 1 { output_path(input) } else { part_path(input, part + 1, parts) };
+        let mut attempt = 0;
+        loop {
+            let current = match encode_part(&ffmpeg, ffmpeg_dir(), input, &out, part, segment, width, height, fps, video_kbps, audio) {
+                Ok(()) => out.clone(),
+                Err(e) => return Err(e),
+            };
+            let size = std::fs::metadata(&current).map(|m| m.len()).unwrap_or(0);
+            if size <= (target_mb.max(0.5) * 1024.0 * 1024.0) as u64 || attempt >= 2 {
+                outputs.push(current);
+                break;
+            }
+            // The encoder overshot: trim the bitrate by how far it went.
+            video_kbps *= 0.92;
+            attempt += 1;
+            if video_kbps < 80.0 {
+                outputs.push(current);
+                break;
+            }
+        }
+    }
+    Ok(outputs)
+}
+
+fn ffmpeg_dir() -> PathBuf {
+    std::env::temp_dir()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_part(
+    ffmpeg: &Path,
+    work_dir: PathBuf,
+    input: &Path,
+    out: &Path,
+    part: usize,
+    segment: f64,
+    width: u32,
+    height: u32,
+    fps: u32,
+    video_kbps: f64,
+    audio_kbps: u32,
+) -> Result<(), String> {
+    let stats = format!("rustcord-pass-{}-{}.log", std::process::id(), part);
+    let rate = format!("{:.0}k", video_kbps);
+    let maxrate = format!("{:.0}k", video_kbps * 1.15);
+    let bufsize = format!("{:.0}k", video_kbps * 2.0);
+    let filter = format!("scale={width}:{height},fps={fps}");
+    let seek = if segment > 0.0 { Some((part as f64 * segment).to_string()) } else { None };
+    let pass1 = {
+        let mut command = Command::new(ffmpeg);
+        command.current_dir(&work_dir);
+        if let Some(seek) = &seek {
+            command.args(["-ss", seek, "-t", &segment.to_string()]);
+        }
+        command
+            .args(["-y", "-i"])
+            .arg(input)
+            .args(["-c:v", "libx265", "-preset", "fast", "-b:v", &rate, "-maxrate", &maxrate, "-bufsize", &bufsize])
+            .args(["-pix_fmt", "yuv420p", "-vf", &filter, "-x265-params", &format!("pass=1:stats={stats}"), "-an", "-f", "null", "-"])
+            .output()
+            .map_err(|e| format!("couldn't start ffmpeg: {e}"))?
+    };
+    if !pass1.status.success() {
+        let err = String::from_utf8_lossy(&pass1.stderr);
+        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error");
+        return Err(format!("ffmpeg pass 1 failed: {last}"));
+    }
+    let mut command = Command::new(ffmpeg);
+    command.current_dir(&work_dir);
+    if let Some(seek) = &seek {
+        command.args(["-ss", seek, "-t", &segment.to_string()]);
     }
     let result = command
-        .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "28", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart"])
-        .arg(&out)
+        .args(["-y", "-i"])
+        .arg(input)
+        .args(["-c:v", "libx265", "-preset", "fast", "-b:v", &rate, "-maxrate", &maxrate, "-bufsize", &bufsize])
+        .args(["-pix_fmt", "yuv420p", "-vf", &filter, "-x265-params", &format!("pass=2:stats={stats}"), "-sn", "-map_metadata", "-1"])
+        .args(["-c:a", "aac", "-b:a", &format!("{audio_kbps}k"), "-movflags", "+faststart", "-tag:v", "hvc1"])
+        .arg(out)
         .output()
         .map_err(|e| format!("couldn't start ffmpeg: {e}"))?;
+    let _ = std::fs::remove_file(work_dir.join(&stats));
     if !result.status.success() {
         let err = String::from_utf8_lossy(&result.stderr);
         let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error");
         return Err(format!("ffmpeg failed: {last}"));
     }
-    Ok(out)
-}
-
-pub fn find_ffmpeg() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    for name in ["ffmpeg.exe", "ffmpeg"] {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        let candidate = PathBuf::from(base).join("RustCord").join("ffmpeg.exe");
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    if Command::new("ffmpeg").arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok() {
-        return Some(PathBuf::from("ffmpeg"));
-    }
-    None
+    Ok(())
 }
 
 fn check(response: reqwest::blocking::Response, what: &str) -> Result<reqwest::blocking::Response, String> {
@@ -151,7 +352,7 @@ fn check(response: reqwest::blocking::Response, what: &str) -> Result<reqwest::b
     Err(format!("CloudConvert {what}: {status} — {detail}"))
 }
 
-fn online(input: &Path, key: &str) -> Result<PathBuf, String> {
+fn online(input: &Path, key: &str, target_mb: f64) -> Result<Vec<PathBuf>, String> {
     if key.trim().is_empty() {
         return Err("Add a CloudConvert API key in AutoCompress settings".into());
     }
@@ -161,6 +362,27 @@ fn online(input: &Path, key: &str) -> Result<PathBuf, String> {
         .user_agent("RustCord/0.4 (+https://github.com/VRonGitHub/RustCord)")
         .build()
         .map_err(|e| format!("CloudConvert: {e}"))?;
+    let target = (target_mb.max(0.5) * 1024.0 * 1024.0) as u64;
+    // Without a probe, step down and check the size each time.
+    for (width, height, crf) in [(1920u32, 1080u32, 26u32), (1280, 720, 28), (854, 480, 30), (640, 360, 32)] {
+        let out = convert_one(&client, key, input, &extension, width, height, crf)?;
+        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        if size <= target {
+            return Ok(vec![out]);
+        }
+    }
+    Err("CloudConvert couldn't get it under the limit; try the Local mode with ffmpeg.".into())
+}
+
+fn convert_one(
+    client: &reqwest::blocking::Client,
+    key: &str,
+    input: &Path,
+    extension: &str,
+    width: u32,
+    height: u32,
+    crf: u32,
+) -> Result<PathBuf, String> {
     let tasks = serde_json::json!({
         "tasks": {
             "import": { "operation": "import/upload" },
@@ -170,7 +392,7 @@ fn online(input: &Path, key: &str) -> Result<PathBuf, String> {
                 "input_format": extension,
                 "output_format": "mp4",
                 "engine": "ffmpeg",
-                "options": { "crf": 28, "preset": "veryfast" }
+                "options": { "width": width, "height": height, "crf": crf, "preset": "veryfast" }
             },
             "export": { "operation": "export/url", "input": "convert" }
         }
@@ -217,10 +439,7 @@ fn online(input: &Path, key: &str) -> Result<PathBuf, String> {
                     .and_then(|tasks| tasks.iter().find(|t| t["name"] == "export"))
                     .and_then(|task| task["result"]["files"][0]["url"].as_str())
                     .ok_or("CloudConvert: no download URL")?;
-                let response = client
-                    .get(link)
-                    .send()
-                    .map_err(|e| format!("CloudConvert download: {e}"))?;
+                let response = client.get(link).send().map_err(|e| format!("CloudConvert download: {e}"))?;
                 let bytes = check(response, "download")?.bytes().map_err(|e| format!("CloudConvert download: {e}"))?;
                 let out = output_path(input);
                 std::fs::write(&out, &bytes).map_err(|e| format!("couldn't save {}: {e}", out.display()))?;

@@ -3035,7 +3035,8 @@ impl RustCord {
                 let mode = entry.map(|e| e.settings.text("videoMode")).unwrap_or_else(|| "local".into());
                 let key = entry.map(|e| e.settings.text("cloudKey")).unwrap_or_default();
                 let scale = entry.map(|e| e.settings.text("videoScale")).unwrap_or_else(|| "100".into());
-                self.video_job = Some(crate::video_compress::start(path, mode, key, scale));
+                let target = (self.upload_limit_mb() as f64 - 0.6).max(1.0);
+                self.video_job = Some(crate::video_compress::start(path, mode, key, scale, target));
                 self.toast("Compressing the video…", false);
             }
         }

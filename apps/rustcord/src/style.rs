@@ -1217,6 +1217,8 @@ pub mod icon {
     pub const BELL_SLASH: &str = "\u{E7ED}";
     pub const BELL: &str = "\u{EA8F}";
     pub const CALENDAR: &str = "\u{E787}";
+    /// Material "language" (globe/translate).
+    pub const TRANSLATE: &str = "\u{E894}";
     pub const LEAVE: &str = "\u{E7E8}";
     pub const EDIT: &str = "\u{E70F}";
     pub const REPLY: &str = "\u{E7A7}";

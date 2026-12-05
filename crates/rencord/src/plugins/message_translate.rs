@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub const ID: &str = "MessageTranslate";
+
 pub struct MessageTranslate {
     cache: Arc<Mutex<HashMap<Id, Cached>>>,
     in_flight: Arc<Mutex<HashSet<Id>>>,
@@ -106,7 +108,7 @@ impl Default for MessageTranslate {
 impl Plugin for MessageTranslate {
     fn meta(&self) -> PluginMeta {
         PluginMeta {
-            id: "MessageTranslate",
+            id: ID,
             name: "MessageTranslate",
             description: "Automatically translates incoming messages into your language.",
             authors: &["RustCord"],

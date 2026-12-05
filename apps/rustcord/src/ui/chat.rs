@@ -671,14 +671,27 @@ fn clip_preview(clip: &crate::clipboard::Clip, streamer: bool) -> (&'static str,
     }
 }
 
-/// A key, token, cookie or password: a telltale word, or one long opaque word.
+/// A key, token, cookie or password: a telltale word, or one 10+ character
+/// run that mixes letters with digits/underscores/key punctuation.
 fn looks_like_secret(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     const WORDS: [&str; 9] = ["api key", "api_key", "apikey", "token", "cookie", "secret", "password", "authorization", "bearer"];
-    WORDS.iter().any(|w| lower.contains(w))
-        || text
-            .split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',' || c == ';' || c == '=')
-            .any(|word| word.len() >= 32 && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    if WORDS.iter().any(|w| lower.contains(w)) {
+        return true;
+    }
+    text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',' || c == ';' || c == '=' || c == '…' || c == '*')
+        .any(|word| {
+            if word.chars().count() < 10 {
+                return false;
+            }
+            if !word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+' | '=')) {
+                return false;
+            }
+            let letters = word.chars().any(|c| c.is_ascii_alphabetic());
+            let digits = word.chars().any(|c| c.is_ascii_digit());
+            let marks = word.chars().any(|c| matches!(c, '_' | '-' | '.' | '/' | '+' | '='));
+            letters && (digits || marks)
+        })
 }
 
 /// A Discord-style context menu row: icon, label, optional submenu chevron.
@@ -3919,6 +3932,12 @@ impl RustCord {
             .iter()
             .position(|e| e.enabled && e.meta.id == rencord::plugins::silent_typing::ID);
         let silent_on = silent_typing.is_some_and(|i| self.rencord.entries()[i].settings.bool("enabled"));
+        let translate = self
+            .rencord
+            .entries()
+            .iter()
+            .position(|e| e.enabled && e.meta.id == rencord::plugins::message_translate::ID);
+        let translate_on = translate.is_some_and(|i| self.rencord.entries()[i].settings.bool("autoTranslate"));
 
         let id = egui::Id::new(("composer", ch.0));
         // Typing works without clicking the box first: a character typed, or a
@@ -3941,10 +3960,9 @@ impl RustCord {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let focused = ui.memory(|m| m.has_focus(id));
-        if focused && ui.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::V)) {
+        if focused && ui.input(|i| i.modifiers.alt && i.key_pressed(Key::V)) {
             let at = self.compose.composer_rect.map_or_else(|| ui.cursor().left_top(), |(_, r)| r.left_top() - vec2(0.0, 6.0));
             self.clip_history = Some(crate::features::ClipHistoryDialog { channel: ch, at, items: crate::clip_history::items(), opened: ui.ctx().cumulative_pass_nr() });
-            // Don't let the same Ctrl+Shift+V also paste the newest item.
             self.compose.paste_key = false;
             ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
         }
@@ -4115,7 +4133,8 @@ impl RustCord {
                     // buttons 8 px apart, 12 px from the edge.
                     let buttons = if condensed { 3.0 } else { 5.0 }
                         + if self.prefs.send_button { 1.0 } else { 0.0 }
-                        + if silent_typing.is_some() { 1.0 } else { 0.0 };
+                        + if silent_typing.is_some() { 1.0 } else { 0.0 }
+                        + if translate.is_some() { 1.0 } else { 0.0 };
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0)).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
                     // layouter leaves a gap for each and the images go on top.
@@ -4231,6 +4250,17 @@ impl RustCord {
                         }
                         ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click())
                     };
+
+                    // MessageTranslate: a globe that turns auto-translation on/off.
+                    if let Some(idx) = translate {
+                        let (r, b) = button(ui, true);
+                        let c = if translate_on || b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                        super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), icon::TRANSLATE, c);
+                        let tip = if translate_on { "Disable message translation" } else { "Enable message translation" };
+                        if b.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            self.rencord.set_setting(idx, "autoTranslate", rencord::SettingValue::Bool(!translate_on));
+                        }
+                    }
 
                     // SilentTyping: Vencord's keyboard icon, masked and slashed in
                     // Discord's danger red while your typing is hidden.
@@ -4594,7 +4624,7 @@ impl RustCord {
                                 choice = Some(n);
                             }
                         }
-                        if text_menu_row(ui, &t, "Paste from Clipboard", true).clicked() {
+                        if super::ctx_row(ui, &t, None, "Paste from Clipboard", Some("Alt+V"), false, true).clicked() {
                             choice = Some(5);
                         }
                         menu_separator(ui, &t);

@@ -222,11 +222,11 @@ pub struct RustCord {
     /// "Paste from History": the items it showed when it opened.
     pub clip_history: Option<crate::features::ClipHistoryDialog>,
     /// A video being compressed on a worker thread (AutoCompress).
-    pub video_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    pub video_job: Option<std::sync::mpsc::Receiver<Result<Vec<std::path::PathBuf>, String>>>,
     /// ffmpeg being downloaded/installed by AutoCompress.
     pub ffmpeg_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     /// A video upload being compressed before sending: (upload uri, worker).
-    pub video_upload_job: Option<(String, std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>)>,
+    pub video_upload_job: Option<(String, std::sync::mpsc::Receiver<Result<Vec<std::path::PathBuf>, String>>)>,
     /// A message waiting for "Delete this message?".
     pub confirm_delete: Option<(Id, Id)>,
     /// Channel or category being dragged in the channel list.
@@ -863,7 +863,7 @@ impl RustCord {
             .entries()
             .iter()
             .find(|e| e.enabled && e.meta.id == rencord::plugins::more_reactions::ID)
-            .map_or(3, |e| e.settings.number("count").clamp(0.0, 10.0) as usize)
+            .map_or(3, |e| e.settings.text("count").parse::<usize>().unwrap_or(3).min(10))
     }
 
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
@@ -905,6 +905,31 @@ impl RustCord {
         }
     }
 
+    /// Discord's upload ceiling for this account: 10 MB free, 50 MB Basic/Classic,
+    /// 500 MB Nitro (premium_type 2).
+    pub fn upload_limit_mb(&self) -> u64 {
+        match self.store.me.as_ref().and_then(|me| me.premium_type).unwrap_or(0) {
+            2 => 500,
+            1 | 3 => 50,
+            _ => 10,
+        }
+    }
+
+    /// The AutoCompress "Notification webhook" setting, if set: post a line to
+    /// that Discord webhook when a video finishes (a webhook posts to a channel,
+    /// not a DM).
+    fn notify_video(&self, text: &str) {
+        let Some(entry) = self.rencord.entries().iter().find(|e| e.meta.id == rencord::plugins::auto_compress::ID) else { return };
+        let url = entry.settings.text("notifyWebhook");
+        if url.trim().is_empty() {
+            return;
+        }
+        let text = text.to_string();
+        std::thread::spawn(move || {
+            let _ = reqwest::blocking::Client::new().post(url.trim()).json(&serde_json::json!({ "content": text })).send();
+        });
+    }
+
     /// Check the AutoCompress video worker each frame (it can take minutes).
     pub fn video_job_tick(&mut self) {
         if let Some(rx) = &self.ffmpeg_job {
@@ -923,19 +948,38 @@ impl RustCord {
         }
         if let Some((uri, rx)) = self.video_upload_job.take() {
             match rx.try_recv() {
-                Ok(Ok(path)) => {
-                    let mut found = false;
-                    for list in self.uploads.values_mut() {
+                Ok(Ok(paths)) => {
+                    let mut found = None;
+                    for (channel, list) in self.uploads.iter_mut() {
                         if let Some(upload) = list.iter_mut().find(|u| u.uri == uri) {
-                            upload.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| upload.name.clone());
-                            upload.size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(upload.size);
-                            upload.data = discord::model::UploadData::Disk(path);
+                            if let Some(path) = paths.first() {
+                                upload.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| upload.name.clone());
+                                upload.size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(upload.size);
+                                upload.data = discord::model::UploadData::Disk(path.clone());
+                            }
                             upload.compressing = false;
-                            found = true;
+                            found = Some(*channel);
                             break;
                         }
                     }
-                    self.toast(if found { "Video compressed and attached." } else { "Video compressed." }, false);
+                    if let Some(channel) = found {
+                        for part in paths.iter().skip(1) {
+                            let name = part.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video-part.mp4".into());
+                            let size = std::fs::metadata(part).map(|m| m.len()).unwrap_or(0);
+                            let uri = crate::features::next_upload_uri(&name);
+                            self.uploads.entry(channel).or_default().push(crate::features::PendingUpload {
+                                uri,
+                                is_image: false,
+                                compressing: false,
+                                data: discord::model::UploadData::Disk(part.clone()),
+                                size,
+                                name,
+                            });
+                        }
+                    }
+                    let text = if paths.len() > 1 { format!("Video compressed into {} parts and attached.", paths.len()) } else { "Video compressed and attached.".into() };
+                    self.toast(text.clone(), false);
+                    self.notify_video(&text);
                 }
                 Ok(Err(e)) => {
                     for list in self.uploads.values_mut() {
@@ -951,9 +995,11 @@ impl RustCord {
         }
         let Some(rx) = &self.video_job else { return };
         match rx.try_recv() {
-            Ok(Ok(path)) => {
+            Ok(Ok(paths)) => {
                 self.video_job = None;
-                self.toast(format!("Video compressed: {}", path.display()), false);
+                let text = if paths.len() > 1 { format!("Video compressed into {} parts.", paths.len()) } else { paths.first().map(|p| format!("Video compressed: {}", p.display())).unwrap_or_else(|| "Video compressed.".into()) };
+                self.toast(text.clone(), false);
+                self.notify_video(&text);
             }
             Ok(Err(e)) => {
                 self.video_job = None;

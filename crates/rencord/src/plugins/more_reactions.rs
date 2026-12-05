@@ -24,7 +24,10 @@ impl Plugin for MoreReactions {
             key: "count",
             label: "Reactions on hover",
             description: "0 hides them, 3 is Discord's default, 10 is the most.",
-            kind: SettingKind::Number { default: 3.0, min: 0.0, max: 10.0 },
+            kind: SettingKind::Select {
+                default: "3",
+                options: &[("0", "0"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")],
+            },
         }]
     }
 }

@@ -231,6 +231,15 @@ pub struct PendingUpload {
     pub uri: String,
 }
 
+static UPLOAD_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A fresh `bytes://` URI for a pending upload (one per file, even with the
+/// same name).
+pub fn next_upload_uri(name: &str) -> String {
+    let n = UPLOAD_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("bytes://upload/{n}/{name}")
+}
+
 pub struct ProfilePopout {
     pub user: User,
     pub guild: Option<Id>,
@@ -1002,25 +1011,21 @@ impl RustCord {
         if size < before {
             self.toast(format!("Compressed {name} to {}", crate::ui::human_size(size)), false);
         }
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let uri = format!("bytes://upload/{n}/{name}");
+        let uri = next_upload_uri(&name);
+        let limit_mb = self.upload_limit_mb();
         let mut compressing = false;
-        if self.video_upload_job.is_none() && is_video_name(&name) {
-            if let Some(entry) = self.rencord.entries().iter().find(|e| e.enabled && e.meta.id == rencord::plugins::auto_compress::ID) {
-                let limit = (entry.settings.number("maxSizeMb").clamp(1.0, 500.0) * 1024.0 * 1024.0) as u64;
-                if size > limit {
-                    if let discord::model::UploadData::Disk(path) = &data {
-                        let mode = entry.settings.text("videoMode");
-                        let key = entry.settings.text("cloudKey");
-                        let scale = entry.settings.text("videoScale");
-                        let ready = (mode == "online" && !key.trim().is_empty()) || crate::video_compress::find_ffmpeg().is_some();
-                        if ready {
-                            self.video_upload_job = Some((uri.clone(), crate::video_compress::start(path.clone(), mode, key, scale)));
-                            compressing = true;
-                        }
-                    }
-                }
+        if self.video_upload_job.is_none() && is_video_name(&name) && size > limit_mb * 1024 * 1024 {
+            let plan = self.rencord.entries().iter().find(|e| e.enabled && e.meta.id == rencord::plugins::auto_compress::ID).and_then(|entry| {
+                let mode = entry.settings.text("videoMode");
+                let key = entry.settings.text("cloudKey");
+                let scale = entry.settings.text("videoScale");
+                let ready = (mode == "online" && !key.trim().is_empty()) || crate::video_compress::find_ffmpeg().is_some();
+                ready.then_some((mode, key, scale))
+            });
+            if let (Some((mode, key, scale)), discord::model::UploadData::Disk(path)) = (plan, &data) {
+                let target = (limit_mb as f64 - 0.6).max(1.0);
+                self.video_upload_job = Some((uri.clone(), crate::video_compress::start(path.clone(), mode, key, scale, target)));
+                compressing = true;
             }
         }
         let list = self.uploads.entry(channel).or_default();
