@@ -75,6 +75,15 @@ impl EmojiRules {
     }
 }
 
+/// "Paste from History": the clipboard items and where the menu opened.
+#[derive(Clone)]
+pub struct ClipHistoryDialog {
+    pub channel: Id,
+    pub at: egui::Pos2,
+    pub items: Vec<crate::clipboard::Clip>,
+    pub opened: u64,
+}
+
 /// What the composer's "+" menu, sticker picker and app launcher have open.
 #[derive(Default)]
 pub struct ComposeTools {
@@ -843,8 +852,27 @@ impl RustCord {
         }
     }
 
+    /// A reaction name that reached us as a shortcode (`:x:`, `:joy:`) becomes
+    /// the Unicode emoji Discord expects.
+    pub(crate) fn resolve_reaction(&self, emoji: ReactionEmoji) -> ReactionEmoji {
+        if emoji.id.is_some() {
+            return emoji;
+        }
+        let Some(name) = emoji.name.as_deref() else { return emoji };
+        let bare = name.trim().trim_matches(':');
+        if bare.is_empty() {
+            return emoji;
+        }
+        let resolved = crate::emoji::by_any_name(bare).map(str::to_string).or_else(|| crate::emoji::from_shortcode(bare));
+        match resolved {
+            Some(u) => ReactionEmoji::unicode(&u),
+            None => emoji,
+        }
+    }
+
     /// Add your reaction (never removes; the picker and menu always add).
     pub fn add_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+        let emoji = self.resolve_reaction(emoji);
         let already = self
             .store
             .message(channel, msg)

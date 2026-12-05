@@ -401,11 +401,12 @@ impl RustCord {
         self.threads_popout_ui(ctx);
         self.inbox_popout(ctx);
         self.context_menu_ui(ctx);
-        self.moderation_ui(ctx);
-        self.guild_dialog_ui(ctx);
+        self.clip_history_ui(ctx);
+        self.moderation_ui(ctx);        self.guild_dialog_ui(ctx);
         self.dm_menu_ui(ctx);
         self.app_directory_ui(ctx);
         self.compose_tick();
+        self.video_job_tick();
         self.plus_menu_ui(ctx);
         self.poll_dialog_ui(ctx);
         self.schedule_dialog_ui(ctx);

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// What a paste brings in.
+#[derive(Clone, PartialEq)]
 pub enum Clip {
     Text(String),
     Files(Vec<PathBuf>),
@@ -50,6 +51,24 @@ pub fn paste_pressed() -> bool {
     let down = paste_keys_down();
     let was = WAS_DOWN.swap(down, Ordering::Relaxed);
     down && !was
+}
+
+/// Has the clipboard changed since `last`? Cheap: no reading, just Windows'
+/// sequence number (always true where there is no such thing).
+#[cfg(windows)]
+pub fn changed(last: &mut u32) -> bool {
+    let now = unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+    if now == *last {
+        false
+    } else {
+        *last = now;
+        true
+    }
+}
+
+#[cfg(not(windows))]
+pub fn changed(_last: &mut u32) -> bool {
+    true
 }
 
 #[cfg(windows)]

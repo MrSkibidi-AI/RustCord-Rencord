@@ -342,6 +342,8 @@ mod tests {
         assert_eq!(by_any_name("tears_of_joy"), Some("😂"));
         // Typed without the underscore, like Discord's own ":hearteyes:".
         assert_eq!(by_any_name("hearteyes"), Some("😍"));
+        // Reactions arrive as ":x:" from some pickers; this is the name map.
+        assert_eq!(by_any_name("x"), Some("❌\u{fe0f}"));
         assert_eq!(search_rank("😍", "smiling_face_with_heart_eyes", "hearteyes"), Some(3));
         assert_eq!(by_any_name("nope_nothing"), None);
     }

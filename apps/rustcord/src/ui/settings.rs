@@ -2965,9 +2965,15 @@ impl RustCord {
                 .color(t.text_muted),
         );
         ui.add_space(12.0);
+        if secondary_button(ui, t, "Restart RustCord").clicked() {
+            self.restart(ui.ctx());
+            return;
+        }
+        ui.add_space(12.0);
 
         let mut toggles = Vec::new();
         let mut changes = Vec::new();
+        let mut compress_video = false;
         for (i, e) in self.rencord.entries().iter().enumerate() {
             Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2997,6 +3003,13 @@ impl RustCord {
                         }
                     });
                 }
+                if e.enabled && e.meta.id == rencord::plugins::auto_compress::ID {
+                    ui.add_space(6.0);
+                    let label = if self.video_job.is_some() { "Compressing a video…" } else { "Compress a video…" };
+                    if secondary_button(ui, t, label).clicked() && self.video_job.is_none() {
+                        compress_video = true;
+                    }
+                }
             });
             ui.add_space(8.0);
         }
@@ -3005,6 +3018,15 @@ impl RustCord {
         }
         for (i, key, value) in changes {
             self.rencord.set_setting(i, key, value);
+        }
+        if compress_video && self.video_job.is_none() {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Video", &["mp4", "mov", "mkv", "webm", "avi"]).pick_file() {
+                let entry = self.rencord.entries().iter().find(|e| e.meta.id == rencord::plugins::auto_compress::ID);
+                let mode = entry.map(|e| e.settings.text("videoMode")).unwrap_or_else(|| "local".into());
+                let key = entry.map(|e| e.settings.text("cloudKey")).unwrap_or_default();
+                self.video_job = Some(crate::video_compress::start(path, mode, key));
+                self.toast("Compressing the video…", false);
+            }
         }
     }
 

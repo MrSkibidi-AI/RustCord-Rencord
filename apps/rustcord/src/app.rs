@@ -219,6 +219,10 @@ pub struct RustCord {
     pub full_profile: Option<crate::features::FullProfile>,
     /// The composer's "+" menu tools, sticker picker and app launcher.
     pub compose: crate::features::ComposeTools,
+    /// "Paste from History": the items it showed when it opened.
+    pub clip_history: Option<crate::features::ClipHistoryDialog>,
+    /// A video being compressed on a worker thread (AutoCompress).
+    pub video_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     /// Channel or category being dragged in the channel list.
     pub channel_drag: Option<Id>,
     /// Server or folder being dragged on the server rail.
@@ -649,6 +653,8 @@ impl RustCord {
             profile: None,
             full_profile: None,
             compose: Default::default(),
+            clip_history: None,
+            video_job: None,
             channel_drag: None,
             rail_drag: None,
             autoscroll: Default::default(),
@@ -844,6 +850,23 @@ impl RustCord {
 
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
         self.toasts.push(Toast { text: text.into(), error, at: Instant::now() });
+    }
+
+    /// Check the AutoCompress video worker each frame (it can take minutes).
+    pub fn video_job_tick(&mut self) {
+        let Some(rx) = &self.video_job else { return };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                self.video_job = None;
+                self.toast(format!("Video compressed: {}", path.display()), false);
+            }
+            Ok(Err(e)) => {
+                self.video_job = None;
+                self.toast(format!("Video compression failed: {e}"), true);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.video_job = None,
+        }
     }
 
     // ---- login ----------------------------------------------------------
@@ -3155,6 +3178,7 @@ impl RustCord {
 
     /// Add your reaction if you haven't reacted with this emoji, else remove it.
     pub fn toggle_reaction(&mut self, channel: Id, msg: Id, emoji: ReactionEmoji) {
+        let emoji = self.resolve_reaction(emoji);
         let Some(m) = self.store.message(channel, msg) else { return };
         let mine = m.reactions.iter().any(|r| r.me && r.emoji.same(&emoji));
         if !mine {

@@ -28,7 +28,7 @@ log = "0.4"
 mimalloc = { version = "0.1", default-features = false }
 # mi_collect / statistics (handing freed memory back to Windows when idle).
 libmimalloc-sys = { version = "0.1", features = ["extended"] }
-reqwest = "0.12"
+reqwest = { version = "0.12", features = ["blocking", "multipart"] }
 rand = "0.8"
 base64 = "0.22"
 # Discord's blurred picture previews (ThumbHash), shown while pictures load.
@@ -86,7 +86,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSMenu", "NSMenuItem", "NSResponder"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry",
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry", "Win32_System_DataExchange",
     # Sealing the on-disk caches (DPAPI, see src/cache.rs).
     "Win32_Security", "Win32_Security_Cryptography",
     # Clips' frames in memory of their own (src/video.rs).

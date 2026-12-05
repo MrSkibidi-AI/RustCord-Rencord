@@ -2,13 +2,14 @@
 //! module and register it in [`builtin`].
 
 mod anonymise_file_names;
-mod auto_compress;
+pub mod auto_compress;
 mod clear_urls;
 pub mod drag_scroll;
 mod message_logger;
 mod message_translate;
 pub mod message_select;
 mod no_reply_mention;
+pub mod quick_delete;
 mod send_timestamps;
 pub mod silent_typing;
 mod text_replace;
@@ -22,6 +23,7 @@ pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
 pub use message_translate::MessageTranslate;
 pub use no_reply_mention::NoReplyMention;
+pub use quick_delete::QuickDelete;
 pub use send_timestamps::SendTimestamps;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
@@ -42,6 +44,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(AnonymiseFileNames),
         Box::new(AutoCompress),
         Box::new(DragScroll),
+        Box::new(QuickDelete),
         Box::new(MessageTranslate::new()),
     ]
 }

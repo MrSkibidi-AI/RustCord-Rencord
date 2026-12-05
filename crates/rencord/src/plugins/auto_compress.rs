@@ -6,6 +6,8 @@
 use crate::{Cx, Plugin, PluginMeta, SettingDef, SettingKind};
 use discord::model::{Id, Upload, UploadData};
 
+pub const ID: &str = "AutoCompress";
+
 pub struct AutoCompress;
 
 /// A JPEG copy of `bytes` no bigger than `limit`, or `None` when the file is
@@ -45,7 +47,7 @@ fn compress(name: &str, bytes: &[u8], limit: u64) -> Option<(String, Vec<u8>)> {
 impl Plugin for AutoCompress {
     fn meta(&self) -> PluginMeta {
         PluginMeta {
-            id: "AutoCompress",
+            id: ID,
             name: "AutoCompress",
             description: "Shrinks images over Discord's upload limit instead of letting the send fail.",
             authors: &["RustCord"],
@@ -55,12 +57,24 @@ impl Plugin for AutoCompress {
     }
 
     fn settings(&self) -> Vec<SettingDef> {
-        vec![SettingDef {
-            key: "maxSizeMb",
-            label: "Upload limit (MB)",
-            description: "Images bigger than this are re-encoded as JPEG. Discord allows more with Nitro and on boosted servers.",
-            kind: SettingKind::Number { default: 10.0, min: 1.0, max: 500.0 },
-        }]
+        vec![
+            SettingDef {
+                key: "maxSizeMb",
+                label: "Upload limit (MB)",
+                description: "Images bigger than this are re-encoded as JPEG. Discord allows more with Nitro and on boosted servers.",
+                kind: SettingKind::Number { default: 10.0, min: 1.0, max: 500.0 },
+            },
+            SettingDef {
+                key: "videoMode",
+                label: "Video compressor",
+                description: "How the \"Compress a video…\" button works: on your PC with ffmpeg, or uploaded to CloudConvert.",
+                kind: SettingKind::Select {
+                    default: "local",
+                    options: &[("local", "Local (ffmpeg)"), ("online", "Online (CloudConvert)")],
+                },
+            },
+            SettingDef::text("cloudKey", "CloudConvert API key", "Only used by the Online mode. Get a key at cloudconvert.com.", "API key", false),
+        ]
     }
 
     fn before_upload(&mut self, cx: &Cx, _channel: Id, upload: &mut Upload) -> bool {

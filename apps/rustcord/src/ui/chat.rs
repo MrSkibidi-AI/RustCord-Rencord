@@ -630,6 +630,32 @@ fn text_menu_row(ui: &mut Ui, t: &crate::style::Theme, label: &str, enabled: boo
     super::ctx_row(ui, t, None, label, None, false, enabled)
 }
 
+/// One clipboard-history row: an icon and a one-line description.
+fn clip_preview(clip: &crate::clipboard::Clip) -> (&'static str, String) {
+    match clip {
+        crate::clipboard::Clip::Text(text) => {
+            let flat = text.replace(['\r', '\n'], " ");
+            let mut preview: String = flat.trim().chars().take(70).collect();
+            if flat.trim().chars().count() > 70 {
+                preview.push('…');
+            }
+            (icon::COPY, if preview.is_empty() { "(empty text)".into() } else { preview })
+        }
+        crate::clipboard::Clip::Files(files) => {
+            let names: Vec<String> = files.iter().take(2).filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
+            let mut preview = names.join(", ");
+            if files.len() > 2 {
+                preview.push_str(&format!(" +{}", files.len() - 2));
+            }
+            (icon::FILE, preview)
+        }
+        crate::clipboard::Clip::Image(png) => {
+            let size = image::load_from_memory(png).map(|i| format!("{}×{}", i.width(), i.height())).unwrap_or_default();
+            (icon::GIF, if size.is_empty() { "Image".into() } else { format!("Image {size}") })
+        }
+    }
+}
+
 /// A Discord-style context menu row: icon, label, optional submenu chevron.
 fn menu_row(ui: &mut Ui, t: &crate::style::Theme, glyph: &str, label: &str, danger: bool, chevron: bool) -> Response {
     super::ctx_row(ui, t, Some(glyph), label, chevron.then_some(icon::CHEVRON), danger, true)
@@ -2081,8 +2107,9 @@ impl RustCord {
                 tools.push(Tool::Edit);
             }
         }
-        // Hold Shift for the destructive extras (Discord keeps them in the menu).
-        if shift && !m.meta.deleted && (Some(m.author.id) == me || m.meta.failed || (live && self.can_moderate(m.channel_id))) {
+        // Hold Shift for the destructive extras, when QuickDelete is on.
+        let quick_delete = self.rencord.enabled(rencord::plugins::quick_delete::ID).is_some();
+        if shift && quick_delete && !m.meta.deleted && (Some(m.author.id) == me || m.meta.failed || (live && self.can_moderate(m.channel_id))) {
             tools.push(Tool::Delete);
         }
         tools.push(Tool::More);
@@ -2880,6 +2907,15 @@ impl RustCord {
                 let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
                 actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
             }
+            // Shift-click opens the full menu without hunting for the three dots.
+            if ui.input(|i| i.modifiers.shift && i.pointer.primary_clicked())
+                && !ui.ctx().is_pointer_over_area()
+                && !actions.iter().any(|a| matches!(a, UiAction::MemberMenu { .. }))
+            {
+                let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
+                super::claim_menu_media(&self.ctx);
+                actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
+            }
         }
     }
 
@@ -3104,17 +3140,22 @@ impl RustCord {
                         ui.vertical(|ui| {
                             ui.set_max_width(ui.available_width().min(560.0));
                             if !s.content.is_empty() {
-                                self.render_markdown(ui, m, &s.content, t.text_normal, false, actions);
+                                self.render_markdown(ui, s, &s.content, t.text_normal, false, actions);
                             }
                             self.attachments_ui(ui, &s.attachments, actions);
-                            let origin = m
-                                .message_reference
-                                .as_ref()
-                                .and_then(|r| r.channel_id)
-                                .and_then(|c| self.store.channels.get(&c))
+                            self.embeds_ui(ui, s, actions);
+                            let reference = m.message_reference.as_ref().and_then(|r| Some((r.channel_id?, r.message_id?)));
+                            let origin = reference
+                                .and_then(|(c, _)| self.store.channels.get(&c))
                                 .map(|c| format!("#{} • ", Store::channel_label(c)))
                                 .unwrap_or_default();
-                            ui.label(RichText::new(format!("{origin}{}", format_timestamp(&s.timestamp))).size(12.0).color(t.text_muted));
+                            let label = RichText::new(format!("{origin}{}", format_timestamp(&s.timestamp))).size(12.0).color(t.text_muted);
+                            let resp = ui.add(egui::Label::new(label).sense(if reference.is_some() { Sense::click() } else { Sense::hover() }));
+                            if let Some((c, id)) = reference {
+                                if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Go to the original message").clicked() {
+                                    actions.push(UiAction::JumpTo { channel: c, msg: id });
+                                }
+                            }
                         });
                     });
                     let r = inner.response.rect;
@@ -3832,6 +3873,10 @@ impl RustCord {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let focused = ui.memory(|m| m.has_focus(id));
+        if focused && ui.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::V)) {
+            let at = self.compose.composer_rect.map_or_else(|| ui.cursor().left_top(), |(_, r)| r.left_top() - vec2(0.0, 6.0));
+            self.clip_history = Some(crate::features::ClipHistoryDialog { channel: ch, at, items: crate::clip_history::items(), opened: ui.ctx().cumulative_pass_nr() });
+        }
         // While the command list is up, arrows move in it and Enter/Tab pick.
         let listing = {
             let d = self.drafts.get(&ch).map(String::as_str).unwrap_or("");
@@ -4361,6 +4406,61 @@ impl RustCord {
 
     // ---- context menu -------------------------------------------------------
 
+    /// "Paste from History": keep the menu's clipboard items around long enough
+    /// to pick an older text, file set or picture (see `crate::clip_history`).
+    pub(super) fn clip_history_ui(&mut self, ctx: &egui::Context) {
+        let Some(popup) = self.clip_history.clone() else { return };
+        let t = self.theme.clone();
+        if popup.items.is_empty() {
+            self.clip_history = None;
+            self.toast("Clipboard history is empty — copy something, then try again.", true);
+            return;
+        }
+        let now = ctx.cumulative_pass_nr();
+        let mut pick = None;
+        let area = egui::Area::new(egui::Id::new("clip_history"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(popup.at)
+            .constrain(true)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(t.bg_floating)
+                    .rounding(8.0)
+                    .stroke(Stroke::new(1.0_f32, t.bg_hover))
+                    .shadow(egui::epaint::Shadow { offset: vec2(0.0, 6.0), blur: 18.0, spread: 0.0, color: Color32::from_black_alpha(120) })
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.set_width(300.0);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new("PASTE FROM HISTORY").size(10.5).color(t.text_muted));
+                        for (i, clip) in popup.items.iter().enumerate().take(10) {
+                            let (glyph, text) = clip_preview(clip);
+                            if super::ctx_row(ui, &t, Some(glyph), &text, None, false, true).clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                        if popup.items.len() > 10 {
+                            ui.label(RichText::new(format!("+{} older", popup.items.len() - 10)).size(11.0).color(t.text_muted));
+                        }
+                    });
+            });
+        let outside = now > popup.opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
+        if let Some(i) = pick {
+            match popup.items[i].clone() {
+                crate::clipboard::Clip::Text(text) => {
+                    let draft = self.drafts.entry(popup.channel).or_default();
+                    draft.push_str(&text);
+                    self.compose.focus_composer = true;
+                }
+                crate::clipboard::Clip::Files(paths) => self.add_upload_paths(popup.channel, paths),
+                crate::clipboard::Clip::Image(png) => self.add_upload_bytes(popup.channel, "image.png".into(), png),
+            }
+            self.clip_history = None;
+        } else if outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.clip_history = None;
+        }
+    }
+
     /// The message box's right-click menu: Cut and Copy (with a selection)
     /// and Paste (text at the caret; files or a picture become uploads).
     fn composer_menu(&mut self, ctx: &egui::Context, ch: Id, id: egui::Id, draft: &mut String) {
@@ -4423,6 +4523,9 @@ impl RustCord {
                                 choice = Some(n);
                             }
                         }
+                        if text_menu_row(ui, &t, "Paste from History", true).clicked() {
+                            choice = Some(5);
+                        }
                         menu_separator(ui, &t);
                         let on = self.prefs.spellcheck;
                         let row = text_menu_row(ui, &t, "Spellcheck", true);
@@ -4457,6 +4560,14 @@ impl RustCord {
             Some(4) => {
                 self.prefs.spellcheck = !self.prefs.spellcheck;
                 self.save_prefs();
+            }
+            Some(5) => {
+                self.clip_history = Some(crate::features::ClipHistoryDialog {
+                    channel: ch,
+                    at: pos,
+                    items: crate::clip_history::items(),
+                    opened: ctx.cumulative_pass_nr(),
+                });
             }
             Some(n) if n >= 10 => {
                 if let (Some((r, _)), Some(fix)) = (&word, replacement) {
