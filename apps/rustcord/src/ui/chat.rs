@@ -3924,29 +3924,13 @@ impl RustCord {
                     if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         plus = Some(r);
                     }
-                    if let Some(idx) = silent_typing {
-                        ui.add_space(8.0);
-                        let (row, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
-                        let r = Rect::from_center_size(row.center(), vec2(32.0, 32.0));
-                        let c = if b.hovered() { t.interactive_hover } else if silent_on { t.interactive_normal } else { t.text_muted };
-                        let p = ui.painter();
-                        p.text(r.center(), Align2::CENTER_CENTER, icon::MESSAGE, icon_font(20.0), c);
-                        if silent_on {
-                            // The slash through the message: your typing is hidden.
-                            p.line_segment([r.center() + vec2(-6.0, 6.0), r.center() + vec2(6.0, -6.0)], Stroke::new(1.6_f32, c));
-                        }
-                        let tip = if silent_on { "Silent Typing is on — click to show your typing indicator" } else { "Silent Typing is off — click to hide your typing indicator" };
-                        if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                            self.rencord.set_setting(idx, "enabled", rencord::SettingValue::Bool(!silent_on));
-                        }
-                        ui.add_space(8.0);
-                    } else {
-                        ui.add_space(16.0);
-                    }
+                    ui.add_space(16.0);
 
                     // Gift, GIF, sticker, emoji and Apps sit on the right: 32 px
                     // buttons 8 px apart, 12 px from the edge.
-                    let buttons = if condensed { 3.0 } else { 5.0 } + if self.prefs.send_button { 1.0 } else { 0.0 };
+                    let buttons = if condensed { 3.0 } else { 5.0 }
+                        + if self.prefs.send_button { 1.0 } else { 0.0 }
+                        + if silent_typing.is_some() { 1.0 } else { 0.0 };
                     let w = (ui.available_width() - (buttons * 40.0 + 12.0)).max(60.0);
                     // Emoji show as pictures while you type, like Discord: the
                     // layouter leaves a gap for each and the images go on top.
@@ -4063,8 +4047,27 @@ impl RustCord {
                         ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click())
                     };
 
+                    // SilentTyping: Vencord's keyboard icon, masked and slashed in
+                    // Discord's danger red while your typing is hidden.
+                    if let Some(idx) = silent_typing {
+                        let (r, b) = button(ui, true);
+                        let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                        let (key, svg): (&str, &'static [u8]) = if silent_on {
+                            ("silent-typing-on", &include_bytes!("../../assets/silent-typing-on.svg")[..])
+                        } else {
+                            ("silent-typing", &include_bytes!("../../assets/silent-typing.svg")[..])
+                        };
+                        egui::Image::new(super::add_server::tinted_svg(key, svg, c))
+                            .show_loading_spinner(false)
+                            .paint_at(ui, Rect::from_center_size(r.center(), vec2(24.0, 24.0)));
+                        let tip = if silent_on { "Disable Silent Typing" } else { "Enable Silent Typing" };
+                        if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                            self.rencord.set_setting(idx, "enabled", rencord::SettingValue::Bool(!silent_on));
+                        }
+                    }
+
                     // Gift button: a gift box (opens Nitro gifting).
-                    let (r, b) = button(ui, true);
+                    let (r, b) = button(ui, silent_typing.is_none());
                     let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
                     super::compose_tools::paint_gift(ui.painter(), r.center(), c);
                     gift = b.on_hover_text("Send a gift").clicked();
