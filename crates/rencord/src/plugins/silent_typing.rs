@@ -6,6 +6,9 @@ use discord::model::Id;
 
 pub struct SilentTyping;
 
+/// The `PluginMeta::id` the client looks the plugin up by.
+pub const ID: &str = "SilentTyping";
+
 impl Plugin for SilentTyping {
     fn meta(&self) -> PluginMeta {
         PluginMeta {
@@ -19,16 +22,27 @@ impl Plugin for SilentTyping {
     }
 
     fn settings(&self) -> Vec<SettingDef> {
-        vec![SettingDef::text(
-            "ignoreChannels",
-            "Ignored channels",
-            "Channel IDs to still send typing indicators in, comma separated.",
-            "123456789012345678, …",
-            false,
-        )]
+        vec![
+            SettingDef::bool(
+                "enabled",
+                "Enabled",
+                "Hide your typing indicator. The chat bar button toggles this too.",
+                true,
+            ),
+            SettingDef::text(
+                "ignoreChannels",
+                "Ignored channels",
+                "Channel IDs to still send typing indicators in, comma separated.",
+                "123456789012345678, …",
+                false,
+            ),
+        ]
     }
 
     fn typing(&mut self, cx: &Cx, channel: Id) -> bool {
+        if !cx.settings.bool("enabled") {
+            return true;
+        }
         let ch = channel.to_string();
         cx.settings.list("ignoreChannels").iter().any(|x| x == &ch)
     }
@@ -68,6 +82,14 @@ mod tests {
         assert!(SilentTyping.typing(&cx, Id(222)));
         assert!(SilentTyping.typing(&cx, Id(333)));
         assert!(!SilentTyping.typing(&cx, Id(444)));
+    }
+
+    #[test]
+    fn the_enabled_setting_turns_it_off() {
+        let mut s = settings();
+        assert!(!SilentTyping.typing(&Cx { me: None, settings: &s }, Id(1)));
+        s.set("enabled", SettingValue::Bool(false));
+        assert!(SilentTyping.typing(&Cx { me: None, settings: &s }, Id(1)));
     }
 
     #[test]

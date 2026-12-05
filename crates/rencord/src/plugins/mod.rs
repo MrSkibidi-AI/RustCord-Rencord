@@ -8,7 +8,7 @@ mod message_translate;
 pub mod message_select;
 mod no_reply_mention;
 mod send_timestamps;
-mod silent_typing;
+pub mod silent_typing;
 mod text_replace;
 mod unindent;
 

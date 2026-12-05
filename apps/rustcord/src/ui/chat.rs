@@ -3774,6 +3774,15 @@ impl RustCord {
         self.command_bar(ui, ch);
         self.schedule_bar(ui, ch);
 
+        // SilentTyping's chat-bar toggle: shown while the plugin itself is on,
+        // and it toggles the plugin's own "enabled" setting.
+        let silent_typing = self
+            .rencord
+            .entries()
+            .iter()
+            .position(|e| e.enabled && e.meta.id == rencord::plugins::silent_typing::ID);
+        let silent_on = silent_typing.is_some_and(|i| self.rencord.entries()[i].settings.bool("enabled"));
+
         let id = egui::Id::new(("composer", ch.0));
         if std::mem::take(&mut self.compose.focus_composer) {
             ui.memory_mut(|m| m.request_focus(id));
@@ -3915,7 +3924,25 @@ impl RustCord {
                     if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         plus = Some(r);
                     }
-                    ui.add_space(16.0);
+                    if let Some(idx) = silent_typing {
+                        ui.add_space(8.0);
+                        let (row, b) = ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click());
+                        let r = Rect::from_center_size(row.center(), vec2(32.0, 32.0));
+                        let c = if b.hovered() { t.interactive_hover } else if silent_on { t.interactive_normal } else { t.text_muted };
+                        let p = ui.painter();
+                        p.text(r.center(), Align2::CENTER_CENTER, icon::MESSAGE, icon_font(20.0), c);
+                        if silent_on {
+                            // The slash through the message: your typing is hidden.
+                            p.line_segment([r.center() + vec2(-6.0, 6.0), r.center() + vec2(6.0, -6.0)], Stroke::new(1.6_f32, c));
+                        }
+                        let tip = if silent_on { "Silent Typing is on — click to show your typing indicator" } else { "Silent Typing is off — click to hide your typing indicator" };
+                        if b.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                            self.rencord.set_setting(idx, "enabled", rencord::SettingValue::Bool(!silent_on));
+                        }
+                        ui.add_space(8.0);
+                    } else {
+                        ui.add_space(16.0);
+                    }
 
                     // Gift, GIF, sticker, emoji and Apps sit on the right: 32 px
                     // buttons 8 px apart, 12 px from the edge.
