@@ -13,7 +13,7 @@ impl Plugin for QuickDelete {
         PluginMeta {
             id: ID,
             name: "QuickDelete",
-            description: "Hold Shift on a message for a trash button that deletes it without confirming.",
+            description: "Deletes from the right-click / three-dot menu without asking first.",
             authors: &["RustCord"],
             vencord_equivalent: None,
             default_enabled: false,

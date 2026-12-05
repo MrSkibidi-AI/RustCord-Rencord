@@ -223,6 +223,12 @@ pub struct RustCord {
     pub clip_history: Option<crate::features::ClipHistoryDialog>,
     /// A video being compressed on a worker thread (AutoCompress).
     pub video_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    /// ffmpeg being downloaded/installed by AutoCompress.
+    pub ffmpeg_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
+    /// A video upload being compressed before sending: (upload uri, worker).
+    pub video_upload_job: Option<(String, std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>)>,
+    /// A message waiting for "Delete this message?".
+    pub confirm_delete: Option<(Id, Id)>,
     /// Channel or category being dragged in the channel list.
     pub channel_drag: Option<Id>,
     /// Server or folder being dragged on the server rail.
@@ -655,6 +661,9 @@ impl RustCord {
             compose: Default::default(),
             clip_history: None,
             video_job: None,
+            ffmpeg_job: None,
+            video_upload_job: None,
+            confirm_delete: None,
             channel_drag: None,
             rail_drag: None,
             autoscroll: Default::default(),
@@ -848,12 +857,98 @@ impl RustCord {
         app
     }
 
+    /// How many quick reactions the MoreReactions plugin asks for (3 by default).
+    pub(crate) fn quick_reaction_count(&self) -> usize {
+        self.rencord
+            .entries()
+            .iter()
+            .find(|e| e.enabled && e.meta.id == rencord::plugins::more_reactions::ID)
+            .map_or(3, |e| e.settings.number("count").clamp(0.0, 10.0) as usize)
+    }
+
     pub fn toast(&mut self, text: impl Into<String>, error: bool) {
         self.toasts.push(Toast { text: text.into(), error, at: Instant::now() });
     }
 
+    /// "Delete this message?" unless the QuickDelete plugin skips it.
+    pub fn delete_confirm_ui(&mut self, ctx: &egui::Context) {
+        let Some((channel, msg)) = self.confirm_delete else { return };
+        let t = self.theme.clone();
+        let (mut cancel, mut delete) = (false, false);
+        egui::Window::new("Delete Message")
+            .id(egui::Id::new("delete_message_confirm"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                ui.label(egui::RichText::new("Delete this message?").size(15.0).color(t.header_primary));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Button::new("Cancel").min_size(egui::vec2(90.0, 32.0))).clicked() {
+                        cancel = true;
+                    }
+                    let danger = egui::RichText::new("Delete").color(egui::Color32::WHITE);
+                    if ui.add(egui::Button::new(danger).fill(t.danger).min_size(egui::vec2(90.0, 32.0))).clicked() {
+                        delete = true;
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if delete {
+            self.confirm_delete = None;
+            self.delete_message_now(channel, msg);
+        } else if cancel {
+            self.confirm_delete = None;
+        }
+    }
+
     /// Check the AutoCompress video worker each frame (it can take minutes).
     pub fn video_job_tick(&mut self) {
+        if let Some(rx) = &self.ffmpeg_job {
+            match rx.try_recv() {
+                Ok(Ok(path)) => {
+                    self.ffmpeg_job = None;
+                    self.toast(format!("ffmpeg installed at {}", path.display()), false);
+                }
+                Ok(Err(e)) => {
+                    self.ffmpeg_job = None;
+                    self.toast(format!("Couldn't install ffmpeg: {e}"), true);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.ffmpeg_job = None,
+            }
+        }
+        if let Some((uri, rx)) = self.video_upload_job.take() {
+            match rx.try_recv() {
+                Ok(Ok(path)) => {
+                    let mut found = false;
+                    for list in self.uploads.values_mut() {
+                        if let Some(upload) = list.iter_mut().find(|u| u.uri == uri) {
+                            upload.name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| upload.name.clone());
+                            upload.size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(upload.size);
+                            upload.data = discord::model::UploadData::Disk(path);
+                            upload.compressing = false;
+                            found = true;
+                            break;
+                        }
+                    }
+                    self.toast(if found { "Video compressed and attached." } else { "Video compressed." }, false);
+                }
+                Ok(Err(e)) => {
+                    for list in self.uploads.values_mut() {
+                        if let Some(upload) = list.iter_mut().find(|u| u.uri == uri) {
+                            upload.compressing = false;
+                        }
+                    }
+                    self.toast(format!("Video compression failed: {e}"), true);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.video_upload_job = Some((uri, rx)),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
         let Some(rx) = &self.video_job else { return };
         match rx.try_recv() {
             Ok(Ok(path)) => {
@@ -3029,7 +3124,14 @@ impl RustCord {
     /// Scroll to `msg` and flash it (a reply's original, "View Poll"). If it's
     /// older than what's loaded, load earlier pages until it is (up to 10).
     pub fn jump_to_message(&mut self, channel: Id, msg: Id, attempt: u8) {
-        let Some(cm) = self.store.messages.get(&channel) else { return };
+        if self.current_channel != Some(channel) {
+            self.select_channel(Some(channel));
+        }
+        let Some(cm) = self.store.messages.get(&channel) else {
+            self.pending_jump = Some((channel, msg, 0));
+            self.ensure_loaded(channel);
+            return;
+        };
         if cm.list.iter().any(|m| m.id == msg) {
             self.pending_jump = None;
             self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("jump_to", channel.0)), (msg, 0.0f64, false)));
@@ -3096,6 +3198,10 @@ impl RustCord {
         let content = self.expand_shortcodes(&content, channel);
         let content = self.resolve_mentions(&content, channel);
 
+        if self.uploads.get(&channel).is_some_and(|l| l.iter().any(|u| u.compressing)) {
+            self.toast("Still compressing the video — wait a moment.", true);
+            return;
+        }
         let reply = self.reply.take().filter(|r| r.channel == channel);
         let mut out = OutgoingMessage {
             channel_id: channel,
@@ -3210,6 +3316,15 @@ impl RustCord {
     }
 
     pub fn delete_message(&mut self, channel: Id, msg: Id) {
+        if self.rencord.enabled(rencord::plugins::quick_delete::ID).is_some() {
+            self.delete_message_now(channel, msg);
+        } else {
+            self.confirm_delete = Some((channel, msg));
+        }
+    }
+
+    /// Delete at once, no question (the Shift trash button, or QuickDelete).
+    pub fn delete_message_now(&mut self, channel: Id, msg: Id) {
         let failed = self.store.message(channel, msg).is_some_and(|m| m.meta.failed || m.meta.pending);
         if failed {
             self.store.remove_message(channel, msg);

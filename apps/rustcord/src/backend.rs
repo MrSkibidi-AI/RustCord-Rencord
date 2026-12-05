@@ -1659,7 +1659,14 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     let _ = http.trigger_typing(channel).await;
                 });
             }
-            Command::React { channel, msg, emoji, add } => {
+            Command::React { channel, msg, mut emoji, add } => {
+                if emoji.id.is_none() {
+                    if let Some(name) = emoji.name.as_deref() {
+                        if let Some(fixed) = crate::emoji::reaction_name(name) {
+                            emoji = ReactionEmoji::unicode(&fixed);
+                        }
+                    }
+                }
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     if let Err(e) = http.react(channel, msg, &emoji, add).await {

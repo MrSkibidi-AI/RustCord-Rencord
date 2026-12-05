@@ -402,6 +402,7 @@ impl RustCord {
         self.inbox_popout(ctx);
         self.context_menu_ui(ctx);
         self.clip_history_ui(ctx);
+        self.delete_confirm_ui(ctx);
         self.moderation_ui(ctx);        self.guild_dialog_ui(ctx);
         self.dm_menu_ui(ctx);
         self.app_directory_ui(ctx);

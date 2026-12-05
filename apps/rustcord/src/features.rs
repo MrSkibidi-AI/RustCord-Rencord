@@ -215,9 +215,9 @@ pub struct ForwardState {
     pub msg: Id,
     pub search: String,
     pub note: String,
-    pub target: Option<Id>,
+    /// Where to forward: one or more channels at once.
+    pub targets: Vec<Id>,
 }
-
 pub struct PendingUpload {
     pub name: String,
     /// Pictures are in memory (for the preview); other files stay on disk
@@ -225,6 +225,8 @@ pub struct PendingUpload {
     pub data: discord::model::UploadData,
     pub size: u64,
     pub is_image: bool,
+    /// A video still being compressed before it can be sent.
+    pub compressing: bool,
     /// `bytes://` URI so egui can preview it.
     pub uri: String,
 }
@@ -741,8 +743,12 @@ pub fn save_open_folders(dir: Option<&Path>, open: &std::collections::HashSet<u6
     }
 }
 
-fn is_image_name(name: &str) -> bool {
+fn is_video_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
+    matches!(n.rsplit('.').next(), Some("mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v"))
+}
+
+fn is_image_name(name: &str) -> bool {    let n = name.to_ascii_lowercase();
     [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"].iter().any(|e| n.ends_with(e))
 }
 
@@ -863,7 +869,7 @@ impl RustCord {
         if bare.is_empty() {
             return emoji;
         }
-        let resolved = crate::emoji::by_any_name(bare).map(str::to_string).or_else(|| crate::emoji::from_shortcode(bare));
+        let resolved = crate::emoji::reaction_name(name);
         match resolved {
             Some(u) => ReactionEmoji::unicode(&u),
             None => emoji,
@@ -996,12 +1002,32 @@ impl RustCord {
         if size < before {
             self.toast(format!("Compressed {name} to {}", crate::ui::human_size(size)), false);
         }
-        let list = self.uploads.entry(channel).or_default();
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let uri = format!("bytes://upload/{n}/{name}");
+        let mut compressing = false;
+        if self.video_upload_job.is_none() && is_video_name(&name) {
+            if let Some(entry) = self.rencord.entries().iter().find(|e| e.enabled && e.meta.id == rencord::plugins::auto_compress::ID) {
+                let limit = (entry.settings.number("maxSizeMb").clamp(1.0, 500.0) * 1024.0 * 1024.0) as u64;
+                if size > limit {
+                    if let discord::model::UploadData::Disk(path) = &data {
+                        let mode = entry.settings.text("videoMode");
+                        let key = entry.settings.text("cloudKey");
+                        let scale = entry.settings.text("videoScale");
+                        let ready = (mode == "online" && !key.trim().is_empty()) || crate::video_compress::find_ffmpeg().is_some();
+                        if ready {
+                            self.video_upload_job = Some((uri.clone(), crate::video_compress::start(path.clone(), mode, key, scale)));
+                            compressing = true;
+                        }
+                    }
+                }
+            }
+        }
+        let list = self.uploads.entry(channel).or_default();
         list.push(PendingUpload {
-            uri: format!("bytes://upload/{n}/{name}"),
+            uri,
             is_image: is_image_name(&name),
+            compressing,
             data,
             size,
             name,
@@ -1069,17 +1095,19 @@ impl RustCord {
     // ---- message actions --------------------------------------------------
 
     pub fn start_forward(&mut self, channel: Id, msg: Id) {
-        self.forward = Some(ForwardState { share: None, channel, msg, search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState { share: None, channel, msg, search: String::new(), note: String::new(), targets: Vec::new() });
     }
 
     /// "Share Profile": pick where their profile link goes.
     pub fn start_share(&mut self, link: String) {
-        self.forward = Some(ForwardState { share: Some(link), channel: Id(0), msg: Id(0), search: String::new(), note: String::new(), target: None });
+        self.forward = Some(ForwardState { share: Some(link), channel: Id(0), msg: Id(0), search: String::new(), note: String::new(), targets: Vec::new() });
     }
 
     pub fn send_forward(&mut self) {
         let Some(f) = self.forward.take() else { return };
-        let Some(target) = f.target else { return };
+        if f.targets.is_empty() {
+            return;
+        }
         let guild_id = self.store.channels.get(&f.channel).and_then(|c| c.guild_id);
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 11);
         let nonce = || {
@@ -1090,23 +1118,30 @@ impl RustCord {
                 .unwrap_or(0);
             Id(Id::from_timestamp_ms(ms).0 | n).to_string()
         };
-        let message = match &f.share {
-            Some(text) => OutgoingMessage { channel_id: target, content: text.clone(), nonce: nonce(), ..Default::default() },
-            None => OutgoingMessage {
-                channel_id: target,
-                nonce: nonce(),
-                message_reference: Some(MessageReference { kind: 1, message_id: f.msg, channel_id: f.channel, guild_id }),
-                ..Default::default()
-            },
-        };
-        self.backend.send(Command::Send(message));
-        if !f.note.trim().is_empty() {
-            let mut note = OutgoingMessage { channel_id: target, content: f.note.trim().to_string(), nonce: nonce(), ..Default::default() };
-            if self.rencord.before_send(&mut note) {
-                self.backend.send(Command::Send(note));
+        for target in &f.targets {
+            let message = match &f.share {
+                Some(text) => OutgoingMessage { channel_id: *target, content: text.clone(), nonce: nonce(), ..Default::default() },
+                None => OutgoingMessage {
+                    channel_id: *target,
+                    nonce: nonce(),
+                    message_reference: Some(MessageReference { kind: 1, message_id: f.msg, channel_id: f.channel, guild_id }),
+                    ..Default::default()
+                },
+            };
+            self.backend.send(Command::Send(message));
+            if !f.note.trim().is_empty() {
+                let mut note = OutgoingMessage { channel_id: *target, content: f.note.trim().to_string(), nonce: nonce(), ..Default::default() };
+                if self.rencord.before_send(&mut note) {
+                    self.backend.send(Command::Send(note));
+                }
             }
         }
-        self.toast(format!("Forwarded to {}", self.destination_name(target)), false);
+        let toast = if f.targets.len() == 1 {
+            format!("Forwarded to {}", self.destination_name(f.targets[0]))
+        } else {
+            format!("Forwarded to {} chats", f.targets.len())
+        };
+        self.toast(toast, false);
     }
 
     pub fn destination_name(&self, channel: Id) -> String {

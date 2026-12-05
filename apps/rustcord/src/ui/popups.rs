@@ -260,7 +260,7 @@ impl RustCord {
                     for (id, label, sub, avatar, dm) in &dests {
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let selected = f.target == Some(*id);
+                        let selected = f.targets.contains(id);
                         if selected || resp.hovered() {
                             ui.painter().rect_filled(rect, 4.0, t.bg_hover);
                         }
@@ -283,7 +283,11 @@ impl RustCord {
                             ui.painter().circle_filled(c, 5.0, t.accent);
                         }
                         if resp.clicked() {
-                            f.target = Some(*id);
+                            if selected {
+                                f.targets.retain(|t| t != id);
+                            } else {
+                                f.targets.push(*id);
+                            }
                         }
                     }
                 });
@@ -308,7 +312,7 @@ impl RustCord {
                 ui.add(TextEdit::singleline(&mut f.note).hint_text("Add an optional message…").desired_width(f32::INFINITY).margin(vec2(8.0, 8.0)));
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let can_send = f.target.is_some();
+                    let can_send = !f.targets.is_empty();
                     let send_btn = ui.add_enabled(
                         can_send,
                         Button::new(RichText::new("Send").color(Color32::WHITE)).fill(t.accent).min_size(vec2(90.0, 36.0)),

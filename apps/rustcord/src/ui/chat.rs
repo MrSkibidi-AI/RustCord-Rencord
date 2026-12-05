@@ -33,6 +33,12 @@ pub enum UiAction {
     Reply { channel: Id, msg: Id },
     StartEdit { channel: Id, msg: Id },
     Delete { channel: Id, msg: Id },
+    CopyText(String),
+    Pin { channel: Id, msg: Id },
+    MarkUnread { channel: Id, msg: Id },
+    CopyLink { channel: Id, msg: Id },
+    Speak { channel: Id, msg: Id },
+    CopyId(Id),
     Forward { channel: Id, msg: Id },
     OpenPicker { channel: Id, msg: Id, pos: Pos2 },
     OpenProfile { user: Box<User>, guild: Option<Id>, pos: Pos2 },
@@ -630,8 +636,17 @@ fn text_menu_row(ui: &mut Ui, t: &crate::style::Theme, label: &str, enabled: boo
     super::ctx_row(ui, t, None, label, None, false, enabled)
 }
 
-/// One clipboard-history row: an icon and a one-line description.
-fn clip_preview(clip: &crate::clipboard::Clip) -> (&'static str, String) {
+/// One clipboard-history row: an icon and a one-line description. Secrets
+/// (and everything in Streamer Mode) show only their first five characters.
+fn clip_preview(clip: &crate::clipboard::Clip, streamer: bool) -> (&'static str, String) {
+    let hide = |text: String| {
+        if streamer || looks_like_secret(&text) {
+            let first: String = text.chars().take(5).collect();
+            format!("{first}••••••")
+        } else {
+            text
+        }
+    };
     match clip {
         crate::clipboard::Clip::Text(text) => {
             let flat = text.replace(['\r', '\n'], " ");
@@ -639,7 +654,7 @@ fn clip_preview(clip: &crate::clipboard::Clip) -> (&'static str, String) {
             if flat.trim().chars().count() > 70 {
                 preview.push('…');
             }
-            (icon::COPY, if preview.is_empty() { "(empty text)".into() } else { preview })
+            (icon::COPY, if preview.is_empty() { "(empty text)".into() } else { hide(preview) })
         }
         crate::clipboard::Clip::Files(files) => {
             let names: Vec<String> = files.iter().take(2).filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
@@ -647,13 +662,23 @@ fn clip_preview(clip: &crate::clipboard::Clip) -> (&'static str, String) {
             if files.len() > 2 {
                 preview.push_str(&format!(" +{}", files.len() - 2));
             }
-            (icon::FILE, preview)
+            (icon::FILE, hide(preview))
         }
         crate::clipboard::Clip::Image(png) => {
             let size = image::load_from_memory(png).map(|i| format!("{}×{}", i.width(), i.height())).unwrap_or_default();
             (icon::GIF, if size.is_empty() { "Image".into() } else { format!("Image {size}") })
         }
     }
+}
+
+/// A key, token, cookie or password: a telltale word, or one long opaque word.
+fn looks_like_secret(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const WORDS: [&str; 9] = ["api key", "api_key", "apikey", "token", "cookie", "secret", "password", "authorization", "bearer"];
+    WORDS.iter().any(|w| lower.contains(w))
+        || text
+            .split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == ',' || c == ';' || c == '=')
+            .any(|word| word.len() >= 32 && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
 }
 
 /// A Discord-style context menu row: icon, label, optional submenu chevron.
@@ -707,7 +732,7 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
     painter.text(
         pos2(rect.left() + 8.0, preview.bottom() + 26.0),
         Align2::LEFT_TOP,
-        human_size(u.size),
+        if u.compressing { "Compressing…".to_string() } else { human_size(u.size) },
         FontId::proportional(12.0),
         t.text_muted,
     );
@@ -1291,7 +1316,17 @@ impl RustCord {
             }
             UiAction::Reply { channel, msg } => self.start_reply(channel, msg),
             UiAction::StartEdit { channel, msg } => self.start_edit(channel, msg),
-            UiAction::Delete { channel, msg } => self.delete_message(channel, msg),
+            UiAction::Delete { channel, msg } => self.delete_message_now(channel, msg),
+            UiAction::CopyText(text) => self.ctx.copy_text(text),
+            UiAction::Pin { channel, msg } => {
+                if let Some(m) = self.store.message(channel, msg).cloned() {
+                    self.ask_pin(m.clone(), !m.pinned);
+                }
+            }
+            UiAction::MarkUnread { channel, msg } => self.mark_unread(channel, msg),
+            UiAction::CopyLink { channel, msg } => self.copy_link(channel, msg),
+            UiAction::Speak { channel, msg } => self.speak(channel, msg),
+            UiAction::CopyId(id) => self.ctx.copy_text(id.to_string()),
             UiAction::Forward { channel, msg } => self.start_forward(channel, msg),
             UiAction::AudioToggle(url) => self.audio_toggle(&url),
             UiAction::AudioSeek(url, f) => self.audio.seek(&url, f),
@@ -2088,6 +2123,12 @@ impl RustCord {
             Reply,
             Forward,
             Edit,
+            CopyText,
+            Pin,
+            MarkUnread,
+            CopyLink,
+            Speak,
+            CopyId,
             Delete,
             More,
         }
@@ -2095,9 +2136,9 @@ impl RustCord {
         let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
         let shift = ui.input(|i| i.modifiers.shift);
         let mut tools = Vec::new();
-        let quick = self.quick_reactions(3);
+        let quick = self.quick_reactions(self.quick_reaction_count());
         if live {
-            if self.can_add_reactions(m.channel_id) {
+            if self.quick_reaction_count() > 0 && self.can_add_reactions(m.channel_id) {
                 tools.extend(quick.iter().map(|e| Tool::React(e.as_str())));
                 tools.push(Tool::AddReaction);
             }
@@ -2107,10 +2148,22 @@ impl RustCord {
                 tools.push(Tool::Edit);
             }
         }
-        // Hold Shift for the destructive extras, when QuickDelete is on.
-        let quick_delete = self.rencord.enabled(rencord::plugins::quick_delete::ID).is_some();
-        if shift && quick_delete && !m.meta.deleted && (Some(m.author.id) == me || m.meta.failed || (live && self.can_moderate(m.channel_id))) {
+        // Shift: Delete is one tap, always.
+        if shift && !m.meta.deleted && (Some(m.author.id) == me || m.meta.failed || (live && self.can_moderate(m.channel_id))) {
             tools.push(Tool::Delete);
+        }
+        // ShiftActions plugin: the menu's other actions as one-tap icons.
+        if shift && self.rencord.enabled(rencord::plugins::shift_actions::ID).is_some() {
+            if !m.content.is_empty() {
+                tools.push(Tool::CopyText);
+            }
+            if self.can_pin(m.channel_id) {
+                tools.push(Tool::Pin);
+            }
+            tools.push(Tool::MarkUnread);
+            tools.push(Tool::CopyLink);
+            tools.push(Tool::Speak);
+            tools.push(Tool::CopyId);
         }
         tools.push(Tool::More);
 
@@ -2160,6 +2213,30 @@ impl RustCord {
                 Tool::Delete => {
                     glyph(icon::DELETE);
                     ("Delete", UiAction::Delete { channel: m.channel_id, msg: m.id })
+                }
+                Tool::CopyText => {
+                    glyph(icon::COPY);
+                    ("Copy Text", UiAction::CopyText(m.content.clone()))
+                }
+                Tool::Pin => {
+                    glyph(icon::PIN);
+                    (if m.pinned { "Unpin" } else { "Pin" }, UiAction::Pin { channel: m.channel_id, msg: m.id })
+                }
+                Tool::MarkUnread => {
+                    glyph(icon::UNREAD);
+                    ("Mark Unread", UiAction::MarkUnread { channel: m.channel_id, msg: m.id })
+                }
+                Tool::CopyLink => {
+                    glyph(icon::LINK);
+                    ("Copy Message Link", UiAction::CopyLink { channel: m.channel_id, msg: m.id })
+                }
+                Tool::Speak => {
+                    glyph(icon::SPEAK);
+                    ("Speak Message", UiAction::Speak { channel: m.channel_id, msg: m.id })
+                }
+                Tool::CopyId => {
+                    glyph(icon::ID);
+                    ("Copy Message ID", UiAction::CopyId(m.id))
                 }
                 Tool::More => {
                     glyph(icon::MORE);
@@ -2905,15 +2982,6 @@ impl RustCord {
             // (Not when the author's name / avatar took it for the member menu.)
             if ui.input(|i| i.pointer.secondary_clicked()) && !actions.iter().any(|a| matches!(a, UiAction::MemberMenu { .. })) {
                 let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
-                actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
-            }
-            // Shift-click opens the full menu without hunting for the three dots.
-            if ui.input(|i| i.modifiers.shift && i.pointer.primary_clicked())
-                && !ui.ctx().is_pointer_over_area()
-                && !actions.iter().any(|a| matches!(a, UiAction::MemberMenu { .. }))
-            {
-                let pos = ui.input(|i| i.pointer.interact_pos()).unwrap_or(rect.center());
-                super::claim_menu_media(&self.ctx);
                 actions.push(UiAction::OpenContext { channel: m.channel_id, msg: m.id, pos });
             }
         }
@@ -3876,6 +3944,9 @@ impl RustCord {
         if focused && ui.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(Key::V)) {
             let at = self.compose.composer_rect.map_or_else(|| ui.cursor().left_top(), |(_, r)| r.left_top() - vec2(0.0, 6.0));
             self.clip_history = Some(crate::features::ClipHistoryDialog { channel: ch, at, items: crate::clip_history::items(), opened: ui.ctx().cumulative_pass_nr() });
+            // Don't let the same Ctrl+Shift+V also paste the newest item.
+            self.compose.paste_key = false;
+            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
         }
         // While the command list is up, arrows move in it and Enter/Tab pick.
         let listing = {
@@ -4432,9 +4503,9 @@ impl RustCord {
                     .show(ui, |ui| {
                         ui.set_width(300.0);
                         ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.label(RichText::new("PASTE FROM HISTORY").size(10.5).color(t.text_muted));
+                        ui.label(RichText::new("PASTE FROM CLIPBOARD").size(10.5).color(t.text_muted));
                         for (i, clip) in popup.items.iter().enumerate().take(10) {
-                            let (glyph, text) = clip_preview(clip);
+                            let (glyph, text) = clip_preview(clip, self.prefs.streamer_mode);
                             if super::ctx_row(ui, &t, Some(glyph), &text, None, false, true).clicked() {
                                 pick = Some(i);
                             }
@@ -4523,7 +4594,7 @@ impl RustCord {
                                 choice = Some(n);
                             }
                         }
-                        if text_menu_row(ui, &t, "Paste from History", true).clicked() {
+                        if text_menu_row(ui, &t, "Paste from Clipboard", true).clicked() {
                             choice = Some(5);
                         }
                         menu_separator(ui, &t);

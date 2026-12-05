@@ -227,8 +227,18 @@ pub fn in_chosen_tone(emoji: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The emoji for a shortcode ("military_helmet" → 🪖), Discord/Slack names.
-pub fn from_shortcode(name: &str) -> Option<String> {
-    use std::collections::HashMap;
+/// A reaction that arrived as a shortcode (`:x:`, `:joy:`) or with a variation
+/// selector becomes the plain Unicode Discord expects.
+pub fn reaction_name(name: &str) -> Option<String> {
+    let bare = name.trim().trim_matches(':');
+    if bare.is_empty() {
+        return None;
+    }
+    let resolved = by_any_name(bare).map(str::to_string).or_else(|| from_shortcode(bare))?;
+    Some(resolved.trim_end_matches('\u{fe0f}').to_string())
+}
+
+pub fn from_shortcode(name: &str) -> Option<String> {    use std::collections::HashMap;
     use std::sync::OnceLock;
     static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     let map = MAP.get_or_init(|| crate::shortcodes::SHORTCODES.iter().copied().collect());
@@ -344,6 +354,8 @@ mod tests {
         assert_eq!(by_any_name("hearteyes"), Some("😍"));
         // Reactions arrive as ":x:" from some pickers; this is the name map.
         assert_eq!(by_any_name("x"), Some("❌\u{fe0f}"));
+        assert_eq!(reaction_name(":x:").as_deref(), Some("❌"));
+        assert_eq!(reaction_name("x").as_deref(), Some("❌"));
         assert_eq!(search_rank("😍", "smiling_face_with_heart_eyes", "hearteyes"), Some(3));
         assert_eq!(by_any_name("nope_nothing"), None);
     }

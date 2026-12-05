@@ -73,7 +73,16 @@ impl Plugin for AutoCompress {
                     options: &[("local", "Local (ffmpeg)"), ("online", "Online (CloudConvert)")],
                 },
             },
-            SettingDef::text("cloudKey", "CloudConvert API key", "Only used by the Online mode. Get a key at cloudconvert.com.", "API key", false),
+            SettingDef {
+                key: "videoScale",
+                label: "Video size",
+                description: "Shrink the resolution a little when cutting the bitrate alone loses too much quality (Local mode).",
+                kind: SettingKind::Select {
+                    default: "100",
+                    options: &[("100", "Original"), ("85", "15% smaller"), ("75", "25% smaller"), ("67", "33% smaller")],
+                },
+            },
+            SettingDef::text("cloudKey", "CloudConvert API key", "Only used by the Online mode. Create one at cloudconvert.com/dashboard/api/v2/keys.", "API key", false),
         ]
     }
 

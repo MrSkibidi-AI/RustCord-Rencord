@@ -7,10 +7,12 @@ mod clear_urls;
 pub mod drag_scroll;
 mod message_logger;
 mod message_translate;
+pub mod more_reactions;
 pub mod message_select;
 mod no_reply_mention;
 pub mod quick_delete;
 mod send_timestamps;
+pub mod shift_actions;
 pub mod silent_typing;
 mod text_replace;
 mod unindent;
@@ -22,9 +24,11 @@ pub use drag_scroll::DragScroll;
 pub use message_logger::MessageLogger;
 pub use message_select::MessageSelect;
 pub use message_translate::MessageTranslate;
+pub use more_reactions::MoreReactions;
 pub use no_reply_mention::NoReplyMention;
 pub use quick_delete::QuickDelete;
 pub use send_timestamps::SendTimestamps;
+pub use shift_actions::ShiftActions;
 pub use silent_typing::SilentTyping;
 pub use text_replace::TextReplace;
 pub use unindent::Unindent;
@@ -45,6 +49,8 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(AutoCompress),
         Box::new(DragScroll),
         Box::new(QuickDelete),
+        Box::new(ShiftActions),
+        Box::new(MoreReactions),
         Box::new(MessageTranslate::new()),
     ]
 }

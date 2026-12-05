@@ -2974,6 +2974,7 @@ impl RustCord {
         let mut toggles = Vec::new();
         let mut changes = Vec::new();
         let mut compress_video = false;
+        let mut install_ffmpeg = false;
         for (i, e) in self.rencord.entries().iter().enumerate() {
             Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -3005,10 +3006,19 @@ impl RustCord {
                 }
                 if e.enabled && e.meta.id == rencord::plugins::auto_compress::ID {
                     ui.add_space(6.0);
-                    let label = if self.video_job.is_some() { "Compressing a video…" } else { "Compress a video…" };
-                    if secondary_button(ui, t, label).clicked() && self.video_job.is_none() {
-                        compress_video = true;
-                    }
+                    ui.horizontal(|ui| {
+                        let label = if self.video_job.is_some() { "Compressing a video…" } else { "Compress a video…" };
+                        if secondary_button(ui, t, label).clicked() && self.video_job.is_none() {
+                            compress_video = true;
+                        }
+                        if crate::video_compress::find_ffmpeg().is_none() {
+                            let label = if self.ffmpeg_job.is_some() { "Installing ffmpeg…" } else { "Install ffmpeg" };
+                            if secondary_button(ui, t, label).clicked() && self.ffmpeg_job.is_none() {
+                                install_ffmpeg = true;
+                            }
+                        }
+                    });
+                    ui.hyperlink_to("Get a CloudConvert API key", "https://cloudconvert.com/dashboard/api/v2/keys");
                 }
             });
             ui.add_space(8.0);
@@ -3024,9 +3034,14 @@ impl RustCord {
                 let entry = self.rencord.entries().iter().find(|e| e.meta.id == rencord::plugins::auto_compress::ID);
                 let mode = entry.map(|e| e.settings.text("videoMode")).unwrap_or_else(|| "local".into());
                 let key = entry.map(|e| e.settings.text("cloudKey")).unwrap_or_default();
-                self.video_job = Some(crate::video_compress::start(path, mode, key));
+                let scale = entry.map(|e| e.settings.text("videoScale")).unwrap_or_else(|| "100".into());
+                self.video_job = Some(crate::video_compress::start(path, mode, key, scale));
                 self.toast("Compressing the video…", false);
             }
+        }
+        if install_ffmpeg && self.ffmpeg_job.is_none() {
+            self.ffmpeg_job = Some(crate::video_compress::install_ffmpeg());
+            self.toast("Downloading ffmpeg (about 200 MB)…", false);
         }
     }
 
