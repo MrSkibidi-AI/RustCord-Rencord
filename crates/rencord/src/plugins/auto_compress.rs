@@ -93,6 +93,7 @@ impl Plugin for AutoCompress {
             },
             SettingDef::text("cloudKey", "CloudConvert API key", "Only used by the Online mode. Create one at cloudconvert.com/dashboard/api/v2/keys.", "API key", false),
             SettingDef::text("notifyWebhook", "Notification webhook", "Optional Discord webhook URL; posts a line when a video finishes. Webhooks post to a server channel, not DMs.", "https://discord.com/api/webhooks/…", false),
+            SettingDef::bool("notifyEveryone", "Ping @everyone on finish", "Add @everyone to the notification so both accounts' phones light up.", false),
         ]
     }
 

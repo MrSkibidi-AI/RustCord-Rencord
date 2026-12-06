@@ -796,7 +796,7 @@ fn menu_separator(ui: &mut Ui, t: &crate::style::Theme) {
 
 /// A pending upload: preview, name, size and a trash button that overhangs
 /// the top-right corner (Serein's design).
-fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload) -> bool {
+fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload) -> (bool, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(176.0, 168.0), Sense::hover());
     ui.painter().rect(rect, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.bg_tertiary));
     let preview = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(160.0, 108.0));
@@ -835,7 +835,17 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
     let hovered = resp.hovered();
     ui.painter().rect(trash, 6.0, if hovered { t.danger } else { t.bg_primary }, Stroke::new(1.0_f32, t.bg_tertiary));
     ui.painter().text(trash.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(16.0), if hovered { Color32::WHITE } else { t.danger });
-    resp.on_hover_text("Remove attachment").clicked()
+    let remove = resp.on_hover_text("Remove attachment").clicked();
+
+    let spoiler_on = u.name.starts_with("SPOILER_");
+    let spoiler_rect = Rect::from_min_size(pos2(trash.left() - 32.0, trash.top()), vec2(28.0, 36.0));
+    let spoiler_resp = ui.interact(spoiler_rect, egui::Id::new(("upload_spoiler", &u.uri)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let spoiler_hover = spoiler_resp.hovered();
+    let spoiler_color = if spoiler_on { t.accent } else if spoiler_hover { t.interactive_hover } else { t.text_muted };
+    ui.painter().rect(spoiler_rect, 6.0, if spoiler_hover { t.bg_secondary } else { t.bg_primary }, Stroke::new(1.0_f32, t.bg_tertiary));
+    super::paint_icon(ui.painter(), Rect::from_center_size(spoiler_rect.center(), vec2(16.0, 16.0)), icon::SPOILER, spoiler_color);
+    let spoiler = spoiler_resp.on_hover_text(if spoiler_on { "Remove spoiler" } else { "Mark as spoiler" }).clicked();
+    (remove, spoiler)
 }
 
 impl RustCord {
@@ -3594,18 +3604,24 @@ impl RustCord {
                             push(&mut job, &code[at..], s.code);
                             ui.add(Label::new(job).wrap());
                         });
-                    // Copy button, top-right, like the paste box. A check means
-                    // it worked; clicking it again copies again.
+                    // Copy button, top-right, above the message toolbar (its
+                    // Area is Order::Tooltip, so the menu can't cover it).
                     let r = frame.response.rect;
                     let button = Rect::from_min_size(pos2(r.right() - 26.0, r.top() + 5.0), vec2(20.0, 20.0));
                     let copied_id = egui::Id::new(("code_copied", m.id, block_index));
                     let copied = ui.data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
-                    let copy = ui.interact(button, ui.id().with(("code_copy", m.id, block_index)), Sense::click())
-                        .on_hover_text(if copied { "Copied — click to copy again" } else { "Copy code" })
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    let glyph = if copied { icon::CHECK } else { icon::COPY };
-                    super::paint_icon(ui.painter(), Rect::from_center_size(button.center(), vec2(14.0, 14.0)), glyph, if copy.hovered() { t.interactive_hover } else { t.text_muted });
-                    if copy.clicked() {
+                    let mut copy_clicked = false;
+                    egui::Area::new(egui::Id::new(("code_copy_area", m.id, block_index)))
+                        .order(egui::Order::Tooltip)
+                        .fixed_pos(button.min)
+                        .show(ui.ctx(), |ui| {
+                            let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                            let resp = resp.on_hover_text(if copied { "Copied — click to copy again" } else { "Copy code" }).on_hover_cursor(CursorIcon::PointingHand);
+                            let glyph = if copied { icon::CHECK } else { icon::COPY };
+                            super::paint_icon(ui.painter(), Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), glyph, if resp.hovered() { t.interactive_hover } else { t.text_muted });
+                            copy_clicked = resp.clicked();
+                        });
+                    if copy_clicked {
                         ui.ctx().copy_text(code.clone());
                         ui.data_mut(|d| d.insert_temp(copied_id, true));
                     }
@@ -4180,7 +4196,7 @@ impl RustCord {
         let placeholder = if channel.guild_id.is_some() { format!("Message #{name}") } else { format!("Message @{name}") };
 
         let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
-        let (mut plus, mut emoji_at, mut remove, mut gif_at) = (None, None, None, None);
+        let (mut plus, mut emoji_at, mut remove, mut gif_at, mut spoiler) = (None, None, None, None, None);
         let (mut gift, mut sticker_at) = (false, None);
         // The GIF / sticker / emoji buttons (clicks there toggle the picker).
         let mut expr_buttons = Rect::NOTHING;
@@ -4208,8 +4224,12 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing.x = 16.0;
                                 ui.add_space(12.0);
                                 for (i, u) in list.iter().enumerate() {
-                                    if upload_tile(ui, &t, u) {
+                                    let (remove_clicked, spoiler_clicked) = upload_tile(ui, &t, u);
+                                    if remove_clicked {
                                         remove = Some(i);
+                                    }
+                                    if spoiler_clicked {
+                                        spoiler = Some(i);
                                     }
                                 }
                             });
@@ -4523,6 +4543,14 @@ impl RustCord {
         self.drafts.insert(ch, draft);
         if let Some(i) = remove {
             self.remove_upload(ch, i);
+        }
+        if let Some(i) = spoiler {
+            if let Some(u) = self.uploads.get_mut(&ch).and_then(|list| list.get_mut(i)) {
+                u.name = match u.name.strip_prefix("SPOILER_") {
+                    Some(name) => name.to_string(),
+                    None => format!("SPOILER_{}", u.name),
+                };
+            }
         }
         if let Some(r) = plus {
             self.toggle_plus_menu(ch, r);

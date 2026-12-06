@@ -202,6 +202,9 @@ pub struct RustCord {
     pub plugin_focus: Option<String>,
     /// The small X on Discord's purple Streamer Mode bar.
     pub streamer_bar_hidden: bool,
+    /// The streaming app (OBS/Streamlabs/…) was seen last poll.
+    pub streamer_app_running: bool,
+    pub streamer_check_at: std::time::Instant,
     /// Filter in Settings → Rencord Plugins.
     pub plugin_search: String,
     pub shortcuts_open: bool,
@@ -656,6 +659,8 @@ impl RustCord {
             settings_tab: SettingsTab::Account,
             plugin_focus: None,
             streamer_bar_hidden: false,
+            streamer_app_running: false,
+            streamer_check_at: std::time::Instant::now(),
             plugin_search: String::new(),
             shortcuts_open: false,
             toasts: Vec::new(),
@@ -946,8 +951,14 @@ impl RustCord {
             return;
         }
         let text = text.to_string();
+        let everyone = entry.settings.bool("notifyEveryone");
         std::thread::spawn(move || {
-            let _ = reqwest::blocking::Client::new().post(url.trim()).json(&serde_json::json!({ "content": text })).send();
+            let body = if everyone {
+                serde_json::json!({ "content": format!("@everyone {text}"), "allowed_mentions": { "parse": ["everyone"] } })
+            } else {
+                serde_json::json!({ "content": text })
+            };
+            let _ = reqwest::blocking::Client::new().post(url.trim()).json(&body).send();
         });
     }
 
@@ -1000,6 +1011,7 @@ impl RustCord {
                     }
                     let text = if paths.len() > 1 { format!("Video compressed into {} parts and attached.", paths.len()) } else { "Video compressed and attached.".into() };
                     self.last_video_output = paths.first().cloned();
+                    self.compose.focus_composer = true;
                     self.toast(text.clone(), false);
                     self.notify_video(&text);
                 }
@@ -4257,6 +4269,7 @@ impl eframe::App for RustCord {
         crate::emoji::pump_text_emoji(ctx);
         let friends: std::collections::HashSet<Id> = self.store.relationships.iter().filter(|(_, r)| r.kind == 1).map(|(id, _)| *id).collect();
         rencord::set_friends(friends);
+        self.auto_streamer_tick();
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};

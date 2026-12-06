@@ -2491,6 +2491,10 @@ impl RustCord {
             self.prefs.streamer_mode = v;
             changed = true;
         }
+        if let Some(v) = toggle_row(ui, t, "Auto-enable with OBS/Streamlabs", "Turns Streamer Mode on when OBS, Streamlabs, XSplit or vMix starts (not Discord's own screen share).", self.prefs.auto_streamer) {
+            self.prefs.auto_streamer = v;
+            changed = true;
+        }
         subheading(ui, t, "If Streamer Mode is enabled...");
         let p = &mut self.prefs;
         for (title, desc, value) in [

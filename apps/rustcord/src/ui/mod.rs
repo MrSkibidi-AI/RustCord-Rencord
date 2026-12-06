@@ -85,6 +85,30 @@ pub const USER_PANEL_SPACE: f32 = 72.0;
 impl RustCord {
     /// Discord-style title bar: where you are in the middle, window buttons on
     /// the right; drag to move, double-click to maximise.
+    /// Watch for OBS/Streamlabs/XSplit/vMix and turn Streamer Mode on once.
+    pub(crate) fn auto_streamer_tick(&mut self) {
+        if !self.prefs.auto_streamer || self.streamer_check_at.elapsed() < std::time::Duration::from_secs(3) {
+            return;
+        }
+        self.streamer_check_at = std::time::Instant::now();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new("tasklist")
+                .args(["/FO", "CSV", "/NH"])
+                .creation_flags(0x0800_0000)
+                .output();
+            let running = output.map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase()).unwrap_or_default();
+            let now = ["obs64.exe", "obs32.exe", "streamlabs", "xsplit", "vmix"].iter().any(|name| running.contains(name));
+            if now && !self.streamer_app_running && !self.prefs.streamer_mode {
+                self.prefs.streamer_mode = true;
+                self.save_prefs();
+                self.toast("Streamer Mode enabled (OBS/Streamlabs is running).", false);
+            }
+            self.streamer_app_running = now;
+        }
+    }
+
     /// Discord's purple Streamer Mode bar, with Disable and a close X.
     pub fn streamer_bar(&mut self, ctx: &egui::Context) {
         if !self.prefs.streamer_mode {

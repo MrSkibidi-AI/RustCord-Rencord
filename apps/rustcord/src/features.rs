@@ -442,6 +442,8 @@ pub struct LocalPrefs {
     /// A send button in the message box.
     pub send_button: bool,
     pub streamer_mode: bool,
+    /// Turn Streamer Mode on automatically when OBS/Streamlabs/XSplit/vMix runs.
+    pub auto_streamer: bool,
     pub streamer_hide_personal: bool,
     pub streamer_hide_invites: bool,
     pub streamer_no_sounds: bool,
@@ -556,6 +558,7 @@ impl Default for LocalPrefs {
             sync_theme: true,
             send_button: false,
             streamer_mode: false,
+            auto_streamer: false,
             streamer_hide_personal: true,
             streamer_hide_invites: true,
             streamer_no_sounds: true,

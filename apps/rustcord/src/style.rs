@@ -1210,6 +1210,8 @@ pub mod icon {
     pub const VOICE: &str = "\u{F1010}";
     /// LockIcon (Nitro-locked emoji in the picker).
     pub const LOCK: &str = "\u{E72E}";
+    /// Material "visibility_off" (SPOILER_ toggle on an upload).
+    pub const SPOILER: &str = "\u{E8F5}";
     pub const TEXT_LOCK: &str = "\u{F1011}";
     pub const VOICE_LOCK: &str = "\u{F1012}";
     pub const ANNOUNCEMENT_LOCK: &str = "\u{F1013}";
