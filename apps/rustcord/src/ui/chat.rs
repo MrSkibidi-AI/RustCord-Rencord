@@ -838,7 +838,7 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
     let remove = resp.on_hover_text("Remove attachment").clicked();
 
     let spoiler_on = u.name.starts_with("SPOILER_");
-    let spoiler_rect = Rect::from_min_size(pos2(trash.left() - 32.0, trash.top()), vec2(28.0, 36.0));
+    let spoiler_rect = Rect::from_min_size(pos2(trash.left() - 40.0, trash.top()), vec2(36.0, 36.0));
     let spoiler_resp = ui.interact(spoiler_rect, egui::Id::new(("upload_spoiler", &u.uri)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let spoiler_hover = spoiler_resp.hovered();
     let spoiler_color = if spoiler_on { t.accent } else if spoiler_hover { t.interactive_hover } else { t.text_muted };
@@ -3605,22 +3605,26 @@ impl RustCord {
                             ui.add(Label::new(job).wrap());
                         });
                     // Copy button, top-right, above the message toolbar (its
-                    // Area is Order::Tooltip, so the menu can't cover it).
+                    // Area is Order::Tooltip, so the menu can't cover it). Hide
+                    // it behind settings/profiles and when scrolled out.
                     let r = frame.response.rect;
                     let button = Rect::from_min_size(pos2(r.right() - 26.0, r.top() + 5.0), vec2(20.0, 20.0));
+                    let overlay = self.settings_open || self.shortcuts_open || self.server_settings_is_open() || self.full_profile.is_some();
                     let copied_id = egui::Id::new(("code_copied", m.id, block_index));
                     let copied = ui.data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
                     let mut copy_clicked = false;
-                    egui::Area::new(egui::Id::new(("code_copy_area", m.id, block_index)))
-                        .order(egui::Order::Tooltip)
-                        .fixed_pos(button.min)
-                        .show(ui.ctx(), |ui| {
-                            let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-                            let resp = resp.on_hover_text(if copied { "Copied — click to copy again" } else { "Copy code" }).on_hover_cursor(CursorIcon::PointingHand);
-                            let glyph = if copied { icon::CHECK } else { icon::COPY };
-                            super::paint_icon(ui.painter(), Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), glyph, if resp.hovered() { t.interactive_hover } else { t.text_muted });
-                            copy_clicked = resp.clicked();
-                        });
+                    if !overlay && ui.is_rect_visible(button) {
+                        egui::Area::new(egui::Id::new(("code_copy_area", m.id, block_index)))
+                            .order(egui::Order::Tooltip)
+                            .fixed_pos(button.min)
+                            .show(ui.ctx(), |ui| {
+                                let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                let resp = resp.on_hover_text(if copied { "Copied — click to copy again" } else { "Copy code" }).on_hover_cursor(CursorIcon::PointingHand);
+                                let glyph = if copied { icon::CHECK } else { icon::COPY };
+                                super::paint_icon(ui.painter(), Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), glyph, if resp.hovered() { t.interactive_hover } else { t.text_muted });
+                                copy_clicked = resp.clicked();
+                            });
+                    }
                     if copy_clicked {
                         ui.ctx().copy_text(code.clone());
                         ui.data_mut(|d| d.insert_temp(copied_id, true));
