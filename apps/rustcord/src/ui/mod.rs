@@ -103,6 +103,7 @@ impl RustCord {
                     ui.add_space(10.0);
                     ui.label(egui::RichText::new("Streamer Mode is on — sensitive information is hidden.").size(13.5).color(Color32::WHITE));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(12.0);
                         if ui.add(egui::Button::new(egui::RichText::new("X").color(Color32::WHITE)).frame(false)).clicked() {
                             self.streamer_bar_hidden = true;
                         }
@@ -612,22 +613,31 @@ impl RustCord {
             return;
         }
         let t = self.theme.clone();
+        // Phone-style notifications: top centre, newest first, stacked down.
         egui::Area::new(egui::Id::new("toasts"))
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -96.0))
+            .anchor(Align2::CENTER_TOP, vec2(0.0, 10.0))
             .order(Order::Tooltip)
             .interactable(false)
             .show(ctx, |ui| {
-                for toast in &self.toasts {
+                ui.set_max_width(420.0);
+                for toast in self.toasts.iter().rev() {
+                    let color = if toast.error { t.danger } else { Color32::from_rgb(35, 165, 90) };
+                    let shadow = egui::epaint::Shadow { offset: vec2(0.0, 4.0), blur: 16.0, spread: 0.0, color: Color32::from_black_alpha(120) };
                     Frame::none()
                         .fill(t.bg_floating)
-                        .rounding(6.0)
-                        .inner_margin(Margin::symmetric(12.0, 8.0))
-                        .stroke(Stroke::new(1.0_f32,if toast.error { t.danger } else { t.accent }))
+                        .rounding(10.0)
+                        .shadow(shadow)
+                        .stroke(Stroke::new(1.5_f32, color.gamma_multiply(0.8)))
+                        .inner_margin(Margin::symmetric(12.0, 9.0))
                         .show(ui, |ui| {
-                            ui.set_max_width(360.0);
-                            ui.label(egui::RichText::new(&toast.text).color(t.text_normal));
+                            ui.set_width(380.0);
+                            ui.horizontal(|ui| {
+                                let (dot, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 5.0, color);
+                                ui.add(egui::Label::new(egui::RichText::new(&toast.text).size(13.5).color(t.text_normal)).wrap());
+                            });
                         });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                 }
             });
     }

@@ -336,6 +336,49 @@ impl RustCord {
     }
 
     /// The text about to be sent, with its "@username", "@Role" and
+    /// Character ranges of `@name` tokens that match someone in this channel,
+    /// for painting the blue mention background in the message box.
+    pub fn mention_ranges(&self, text: &str, ch: Id) -> Vec<(usize, usize)> {
+        if !text.contains('@') {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = Vec::new();
+        for (u, nick) in self.mention_pool(ch) {
+            names.push(user_tag(&u));
+            if let Some(global) = u.global_name.as_deref().filter(|n| !n.is_empty()) {
+                names.push(global.to_string());
+            }
+            if let Some(nick) = nick.filter(|n| !n.is_empty()) {
+                names.push(nick);
+            }
+        }
+        names.retain(|n| !n.is_empty());
+        names.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+        let chars: Vec<char> = text.chars().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] == '@' && (i == 0 || chars[i - 1].is_whitespace()) {
+                let rest: String = chars[i + 1..].iter().collect();
+                let rest_lower = rest.to_lowercase();
+                for name in &names {
+                    if !rest_lower.starts_with(&name.to_lowercase()) {
+                        continue;
+                    }
+                    let end = i + 1 + name.chars().count();
+                    let after = chars.get(end).copied();
+                    if after.map_or(true, |c| c.is_whitespace() || c.is_ascii_punctuation()) {
+                        out.push((i, end));
+                        i = end;
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
     /// "#channel" turned into mentions Discord delivers (`<@id>`, `<@&id>`,
     /// `<#id>`).
     pub fn resolve_mentions(&self, text: &str, ch: Id) -> String {

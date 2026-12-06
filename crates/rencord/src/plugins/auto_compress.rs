@@ -70,7 +70,7 @@ impl Plugin for AutoCompress {
                 description: "How the \"Compress a video…\" button works: on your PC with ffmpeg, or uploaded to CloudConvert.",
                 kind: SettingKind::Select {
                     default: "local",
-                    options: &[("local", "Local (ffmpeg)"), ("online", "Online (CloudConvert)")],
+                    options: &[("local", "Local (ffmpeg)"), ("online", "Online (CloudConvert) — unstable")],
                 },
             },
             SettingDef {
@@ -84,8 +84,8 @@ impl Plugin for AutoCompress {
             },
             SettingDef {
                 key: "videoSpeed",
-                label: "Video speed",
-                description: "Slow gives the smallest file for the same quality; fast finishes sooner.",
+                label: "Compression speed",
+                description: "How long the encoder may spend: Slow is smallest, Fast finishes soonest.",
                 kind: SettingKind::Select {
                     default: "default",
                     options: &[("slow", "Slow"), ("default", "Default (Recommended)"), ("fast", "Fast")],

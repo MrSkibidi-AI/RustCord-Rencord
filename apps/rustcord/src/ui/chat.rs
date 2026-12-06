@@ -264,11 +264,18 @@ fn composer_emoji_spans(text: &str) -> Vec<(usize, usize, String)> {
 
 /// Message-box layout: normal text, and for each emoji an invisible run one
 /// picture wide (the picture is painted on top by [`paint_composer_emoji`]).
-fn composer_layout(ui: &Ui, text: &str, font: FontId, color: Color32, wrap: f32) -> egui::text::LayoutJob {
+fn composer_layout(ui: &Ui, text: &str, font: FontId, color: Color32, wrap: f32, mentions: &[(usize, usize)]) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
-    let normal = egui::TextFormat::simple(font.clone(), color);
     let row_h = ui.fonts(|f| f.row_height(&font));
+    let mention = egui::TextFormat {
+        font_id: font.clone(),
+        color: Color32::from_rgb(218, 228, 255),
+        background: Color32::from_rgb(52, 66, 120),
+        line_height: Some(row_h),
+        ..Default::default()
+    };
+    let normal = egui::TextFormat::simple(font, color);
     let hidden = egui::TextFormat {
         font_id: FontId::proportional(1.0),
         color: Color32::TRANSPARENT,
@@ -289,8 +296,24 @@ fn composer_layout(ui: &Ui, text: &str, font: FontId, color: Color32, wrap: f32)
             }
             next => {
                 let end = next.map(|s| s.0).unwrap_or(chars.len());
-                let run: String = chars[i..end].iter().collect();
-                job.append(&run, 0.0, normal.clone());
+                let mut cuts = vec![i, end];
+                for &(s, e) in mentions {
+                    if s >= i && e <= end {
+                        cuts.push(s);
+                        cuts.push(e);
+                    }
+                }
+                cuts.sort_unstable();
+                cuts.dedup();
+                for pair in cuts.windows(2) {
+                    let (a, b) = (pair[0], pair[1]);
+                    if a >= b {
+                        continue;
+                    }
+                    let run: String = chars[a..b].iter().collect();
+                    let is_mention = mentions.iter().any(|&(s, e)| s <= a && b <= e);
+                    job.append(&run, 0.0, if is_mention { mention.clone() } else { normal.clone() });
+                }
                 i = end;
             }
         }
@@ -638,7 +661,7 @@ fn text_menu_row(ui: &mut Ui, t: &crate::style::Theme, label: &str, enabled: boo
 
 /// One clipboard-history row: an icon (or thumbnail), the preview (wrapped,
 /// up to about four lines) and when it was copied. Returns true if clicked.
-fn history_row(ui: &mut Ui, t: &crate::style::Theme, item: &crate::clip_history::Item, time: &str, streamer: bool) -> bool {
+fn history_row(ui: &mut Ui, t: &crate::style::Theme, item: &crate::clip_history::Item, time: &str, streamer: bool, index: usize) -> bool {
     let (glyph, text) = clip_preview(&item.clip, streamer);
     let image_bytes: Option<Vec<u8>> = match &item.clip {
         crate::clipboard::Clip::Image(png) => Some(png.clone()),
@@ -649,6 +672,7 @@ fn history_row(ui: &mut Ui, t: &crate::style::Theme, item: &crate::clip_history:
         crate::clipboard::Clip::Text(_) => None,
     };
     let mut clicked = false;
+    let start = ui.cursor().min;
     ui.horizontal(|ui| {
         if let Some(bytes) = image_bytes {
             if let Some(texture) = history_texture(ui.ctx(), &bytes) {
@@ -671,7 +695,10 @@ fn history_row(ui: &mut Ui, t: &crate::style::Theme, item: &crate::clip_history:
             ui.label(RichText::new(time).size(10.5).color(t.text_muted));
         });
     });
-    clicked
+    // The whole row is clickable, including the empty space to the right.
+    let rect = Rect::from_min_max(start, pos2(ui.max_rect().right(), ui.cursor().min.y));
+    let row = ui.interact(rect, ui.id().with(("history_row", index)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    clicked || row.clicked()
 }
 
 fn is_image_path(path: &std::path::Path) -> bool {
@@ -3567,15 +3594,20 @@ impl RustCord {
                             push(&mut job, &code[at..], s.code);
                             ui.add(Label::new(job).wrap());
                         });
-                    // Copy button, top-right, like the paste box.
+                    // Copy button, top-right, like the paste box. A check means
+                    // it worked; clicking it again copies again.
                     let r = frame.response.rect;
                     let button = Rect::from_min_size(pos2(r.right() - 26.0, r.top() + 5.0), vec2(20.0, 20.0));
+                    let copied_id = egui::Id::new(("code_copied", m.id, block_index));
+                    let copied = ui.data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
                     let copy = ui.interact(button, ui.id().with(("code_copy", m.id, block_index)), Sense::click())
-                        .on_hover_text("Copy code")
+                        .on_hover_text(if copied { "Copied — click to copy again" } else { "Copy code" })
                         .on_hover_cursor(CursorIcon::PointingHand);
-                    super::paint_icon(ui.painter(), Rect::from_center_size(button.center(), vec2(14.0, 14.0)), icon::COPY, if copy.hovered() { t.interactive_hover } else { t.text_muted });
+                    let glyph = if copied { icon::CHECK } else { icon::COPY };
+                    super::paint_icon(ui.painter(), Rect::from_center_size(button.center(), vec2(14.0, 14.0)), glyph, if copy.hovered() { t.interactive_hover } else { t.text_muted });
                     if copy.clicked() {
                         ui.ctx().copy_text(code.clone());
+                        ui.data_mut(|d| d.insert_temp(copied_id, true));
                     }
                 }
                 Block::Line { kind, inlines } => {
@@ -4220,8 +4252,9 @@ impl RustCord {
                         (fx_style.anim, fx_style.color) = (0, 0);
                     }
                     let text_color = if fx_style.active() { Color32::TRANSPARENT } else { t.text_normal };
+                    let mention_spans = self.mention_ranges(&draft, ch);
                     let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
-                        let job = composer_layout(ui, text, FontId::proportional(text_px()), text_color, wrap);
+                        let job = composer_layout(ui, text, FontId::proportional(text_px()), text_color, wrap, &mention_spans);
                         ui.fonts(|f| f.layout_job(job))
                     };
                     let mut out = TextEdit::multiline(&mut draft)
@@ -4327,8 +4360,10 @@ impl RustCord {
                     };
 
                     // MessageTranslate: Vencord's translate icon, grey off / green on.
+                    let mut first_button = true;
                     if let Some(idx) = translate {
-                        let (r, b) = button(ui, true);
+                        let (r, b) = button(ui, first_button);
+                        first_button = false;
                         let color = if translate_on { Color32::from_rgb(35, 165, 90) } else if b.hovered() { t.interactive_hover } else { t.interactive_normal };
                         let svg = include_bytes!("../../assets/translate.svg");
                         egui::Image::new(super::add_server::tinted_svg("translate", svg, color))
@@ -4348,7 +4383,8 @@ impl RustCord {
                     // SilentTyping: Vencord's keyboard icon, masked and slashed in
                     // Discord's danger red while your typing is hidden.
                     if let Some(idx) = silent_typing {
-                        let (r, b) = button(ui, true);
+                        let (r, b) = button(ui, first_button);
+                        first_button = false;
                         let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
                         let (key, svg): (&str, &'static [u8]) = if silent_on {
                             ("silent-typing-on", &include_bytes!("../../assets/silent-typing-on.svg")[..])
@@ -4365,7 +4401,7 @@ impl RustCord {
                     }
 
                     // Gift button: a gift box (opens Nitro gifting).
-                    let (r, b) = button(ui, silent_typing.is_none());
+                    let (r, b) = button(ui, first_button);
                     let c = if b.hovered() { t.interactive_hover } else { t.interactive_normal };
                     super::compose_tools::paint_gift(ui.painter(), r.center(), c);
                     gift = b.on_hover_text("Send a gift").clicked();
@@ -4409,7 +4445,7 @@ impl RustCord {
                     apps = b.on_hover_text("Apps").clicked();
                     if self.prefs.send_button {
                         let (r, b) = button(ui, false);
-                        let ready = !draft.trim().is_empty();
+                        let ready = !draft.trim().is_empty() || has_uploads;
                         let sq = Rect::from_center_size(r.center(), vec2(32.0, 32.0));
                         let brand = Color32::from_rgb(0x58, 0x65, 0xf2);
                         ui.painter().rect_filled(sq, 8.0, if !ready { brand.gamma_multiply(0.4) } else if b.hovered() { Color32::from_rgb(0x47, 0x52, 0xc4) } else { brand });
@@ -4624,7 +4660,7 @@ impl RustCord {
                                 ui.add_space(5.0);
                             }
                             let time = format_clip_time(item.at);
-                            if history_row(ui, &t, item, &time, self.prefs.streamer_mode) {
+                            if history_row(ui, &t, item, &time, self.prefs.streamer_mode, i) {
                                 pick = Some(i);
                             }
                         }

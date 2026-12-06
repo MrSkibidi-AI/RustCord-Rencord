@@ -202,6 +202,8 @@ pub struct RustCord {
     pub plugin_focus: Option<String>,
     /// The small X on Discord's purple Streamer Mode bar.
     pub streamer_bar_hidden: bool,
+    /// Filter in Settings → Rencord Plugins.
+    pub plugin_search: String,
     pub shortcuts_open: bool,
     pub toasts: Vec<Toast>,
 
@@ -654,6 +656,7 @@ impl RustCord {
             settings_tab: SettingsTab::Account,
             plugin_focus: None,
             streamer_bar_hidden: false,
+            plugin_search: String::new(),
             shortcuts_open: false,
             toasts: Vec::new(),
             config_dir,
@@ -1016,8 +1019,9 @@ impl RustCord {
         match rx.try_recv() {
             Ok(Ok(paths)) => {
                 self.video_job = None;
-                let text = if paths.len() > 1 { format!("Video compressed into {} parts.", paths.len()) } else { paths.first().map(|p| format!("Video compressed: {}", p.display())).unwrap_or_else(|| "Video compressed.".into()) };
                 self.last_video_output = paths.first().cloned();
+                let folder = paths.first().and_then(|p| p.parent()).map(|p| p.display().to_string()).unwrap_or_default();
+                let text = if paths.len() > 1 { format!("Video compressed into {} parts in {folder}", paths.len()) } else { format!("Video compressed; saved next to the original in {folder}") };
                 self.toast(text.clone(), false);
                 self.notify_video(&text);
             }
@@ -4324,8 +4328,8 @@ impl eframe::App for RustCord {
             crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
         }
         self.autoscroll.before_ui(ctx);
-        self.streamer_bar(ctx);
         self.title_bar(ctx);
+        self.streamer_bar(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),
             Screen::Main => self.main_ui(ctx),
