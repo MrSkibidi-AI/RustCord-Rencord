@@ -350,7 +350,17 @@ impl RustCord {
         if !text.contains('@') {
             return text.to_string();
         }
-        let mut names: Vec<(String, String)> = self.mention_pool(ch).iter().map(|(u, _)| (user_tag(u), format!("<@{}>", u.id))).collect();
+        let mut names: Vec<(String, String)> = Vec::new();
+        for (u, nick) in self.mention_pool(ch) {
+            let mention = format!("<@{}>", u.id);
+            names.push((user_tag(&u), mention.clone()));
+            if let Some(global) = u.global_name.as_deref().filter(|n| !n.is_empty()) {
+                names.push((global.to_string(), mention.clone()));
+            }
+            if let Some(nick) = nick.filter(|n| !n.is_empty()) {
+                names.push((nick, mention.clone()));
+            }
+        }
         let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id).and_then(|g| self.store.guilds.get(&g));
         if let Some(g) = guild {
             names.extend(g.guild.roles.iter().filter(|r| r.id != g.guild.id).map(|r| (r.name.clone(), format!("<@&{}>", r.id))));

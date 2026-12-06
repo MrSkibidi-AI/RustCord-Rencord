@@ -46,6 +46,7 @@ impl Plugin for MessageLogger {
             SettingDef::bool("inlineEdits", "Show edits inline", "Show old versions above the message. When off, hover \"(edited)\" to see them.", true),
             SettingDef::bool("ignoreBots", "Ignore bots", "Don't log messages from bots.", false),
             SettingDef::bool("ignoreSelf", "Ignore yourself", "Don't log your own messages.", false),
+            SettingDef::bool("shiftDelete", "Shift removes from the log", "Hold Shift on a deleted message and click the red trash to remove it.", true),
             SettingDef::text("ignoreUsers", "Ignored users", "User IDs to ignore, comma separated.", "123456789012345678, …", false),
             SettingDef::text("ignoreChannels", "Ignored channels", "Channel IDs to ignore, comma separated.", "", false),
             SettingDef::text("ignoreGuilds", "Ignored servers", "Server IDs to ignore, comma separated.", "", false),

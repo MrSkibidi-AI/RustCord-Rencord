@@ -85,8 +85,38 @@ pub const USER_PANEL_SPACE: f32 = 72.0;
 impl RustCord {
     /// Discord-style title bar: where you are in the middle, window buttons on
     /// the right; drag to move, double-click to maximise.
-    pub fn title_bar(&mut self, ctx: &egui::Context) {
-        let t = self.theme.clone();
+    /// Discord's purple Streamer Mode bar, with Disable and a close X.
+    pub fn streamer_bar(&mut self, ctx: &egui::Context) {
+        if !self.prefs.streamer_mode {
+            self.streamer_bar_hidden = false;
+            return;
+        }
+        if self.streamer_bar_hidden {
+            return;
+        }
+        let purple = Color32::from_rgb(0x59, 0x36, 0x95);
+        egui::TopBottomPanel::top("streamer_mode_bar")
+            .exact_height(34.0)
+            .frame(egui::Frame::none().fill(purple))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new("Streamer Mode is on — sensitive information is hidden.").size(13.5).color(Color32::WHITE));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(egui::RichText::new("X").color(Color32::WHITE)).frame(false)).clicked() {
+                            self.streamer_bar_hidden = true;
+                        }
+                        if ui.add(egui::Button::new(egui::RichText::new("Disable").color(Color32::WHITE)).frame(true).fill(Color32::from_rgb(0x47, 0x2a, 0x7a))).clicked() {
+                            self.prefs.streamer_mode = false;
+                            self.save_prefs();
+                        }
+                        ui.add_space(8.0);
+                    });
+                });
+            });
+    }
+
+    pub fn title_bar(&mut self, ctx: &egui::Context) {        let t = self.theme.clone();
         let location: Option<(Option<String>, String)> = match self.screen {
             Screen::Login => Some((None, "RustCord".into())),
             Screen::Main => match self.current_guild {
@@ -408,6 +438,9 @@ impl RustCord {
         self.app_directory_ui(ctx);
         self.compose_tick();
         self.video_job_tick();
+        if self.video_job.is_some() || self.video_upload_job.is_some() || self.ffmpeg_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         self.plus_menu_ui(ctx);
         self.poll_dialog_ui(ctx);
         self.schedule_dialog_ui(ctx);

@@ -2215,9 +2215,13 @@ impl RustCord {
                 tools.push(Tool::Edit);
             }
         }
-        // Shift: Delete is one tap, always.
-        if shift && !m.meta.deleted && (Some(m.author.id) == me || m.meta.failed || (live && self.can_moderate(m.channel_id))) {
-            tools.push(Tool::Delete);
+        // Shift: Delete is one tap, always. On a deleted message it removes the
+        // log entry when MessageLogger's "Shift removes from the log" is on.
+        if shift {
+            let can = if m.meta.deleted { self.logger_shift_delete() } else { Some(m.author.id) == me || m.meta.failed || (live && self.can_moderate(m.channel_id)) };
+            if can {
+                tools.push(Tool::Delete);
+            }
         }
         // ShiftActions plugin: the menu's other actions as one-tap icons.
         if shift && self.rencord.enabled(rencord::plugins::shift_actions::ID).is_some() {
@@ -2236,7 +2240,7 @@ impl RustCord {
 
         const CELL: f32 = 32.0;
         let width = CELL * tools.len() as f32 + 4.0;
-        let top = (rect.top() - 16.0).max(ui.clip_rect().top() + 2.0);
+        let top = (rect.top() + 2.0).max(ui.clip_rect().top() + 2.0);
         let bar = Rect::from_min_size(pos2(rect.right() - 16.0 - width, top), vec2(width, CELL + 4.0));
         self.hover_toolbar.set(Some((m.id, bar)));
 
@@ -2256,8 +2260,7 @@ impl RustCord {
             };
             let (tip, action) = match tool {
                 Tool::React(e) => {
-                    let size = if r.hovered() { 22.0 } else { 20.0 };
-                    egui::Image::new(twemoji_url(e)).paint_at(ui, Rect::from_center_size(cell.center(), vec2(size, size)));
+                    egui::Image::new(twemoji_url(e)).paint_at(ui, Rect::from_center_size(cell.center(), vec2(20.0, 20.0)));
                     let emoji = ReactionEmoji::unicode(e);
                     ("React", UiAction::React { channel: m.channel_id, msg: m.id, emoji })
                 }
@@ -2278,7 +2281,8 @@ impl RustCord {
                     ("Edit", UiAction::StartEdit { channel: m.channel_id, msg: m.id })
                 }
                 Tool::Delete => {
-                    glyph(icon::DELETE);
+                    let c = if r.hovered() { t.interactive_hover } else { t.danger };
+                    ui.painter().text(cell.center(), Align2::CENTER_CENTER, icon::DELETE, icon_font(18.0), c);
                     ("Delete", UiAction::Delete { channel: m.channel_id, msg: m.id })
                 }
                 Tool::CopyText => {
@@ -3521,7 +3525,7 @@ impl RustCord {
                     // Discord: 6 px above the box (one is the row gap), 18 px
                     // lines, nothing below.
                     ui.add_space(5.0);
-                    Frame::none()
+                    let frame = Frame::none()
                         .fill(code_fill())
                         .stroke(Stroke::new(1.0_f32, crate::style::overlay(0.2)))
                         .rounding(4.0)
@@ -3563,6 +3567,16 @@ impl RustCord {
                             push(&mut job, &code[at..], s.code);
                             ui.add(Label::new(job).wrap());
                         });
+                    // Copy button, top-right, like the paste box.
+                    let r = frame.response.rect;
+                    let button = Rect::from_min_size(pos2(r.right() - 26.0, r.top() + 5.0), vec2(20.0, 20.0));
+                    let copy = ui.interact(button, ui.id().with(("code_copy", m.id, block_index)), Sense::click())
+                        .on_hover_text("Copy code")
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    super::paint_icon(ui.painter(), Rect::from_center_size(button.center(), vec2(14.0, 14.0)), icon::COPY, if copy.hovered() { t.interactive_hover } else { t.text_muted });
+                    if copy.clicked() {
+                        ui.ctx().copy_text(code.clone());
+                    }
                 }
                 Block::Line { kind, inlines } => {
                     if inlines.is_empty() {
@@ -4003,7 +4017,7 @@ impl RustCord {
             && self.editing.is_none()
             && self.context_menu.is_none()
             && ui.memory(|m| m.focused().is_none())
-            && ui.input(|i| i.focused && (self.compose.paste_key || i.events.iter().any(|e| {
+            && ui.input(|i| i.focused && (self.compose.paste_key || (i.modifiers.command && i.key_pressed(Key::A)) || i.events.iter().any(|e| {
                 matches!(e, egui::Event::Paste(_)) || matches!(e, egui::Event::Text(t) if !t.is_empty())
             })));
         if wants_focus {
@@ -4604,6 +4618,11 @@ impl RustCord {
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(RichText::new("PASTE FROM CLIPBOARD").size(10.5).color(t.text_muted));
                         for (i, item) in popup.items.iter().enumerate().take(10) {
+                            if i > 0 {
+                                ui.add_space(5.0);
+                                ui.separator();
+                                ui.add_space(5.0);
+                            }
                             let time = format_clip_time(item.at);
                             if history_row(ui, &t, item, &time, self.prefs.streamer_mode) {
                                 pick = Some(i);

@@ -74,11 +74,13 @@ fn download_ffmpeg() -> Result<PathBuf, String> {
     if !status.success() {
         return Err("couldn't unpack the ffmpeg download".into());
     }
-    for name in ["ffmpeg.exe", "ffprobe.exe"] {
-        let found = find_file(&unpack, name).ok_or_else(|| format!("the download had no {name}"))?;
-        let dest = dir.join(name);
-        std::fs::copy(&found, &dest).map_err(|e| format!("couldn't install {name}: {e}"))?;
-    }
+        for name in ["ffmpeg.exe", "ffprobe.exe"] {
+            let found = find_file(&unpack, name).ok_or_else(|| format!("the download had no {name}"))?;
+            let dest = dir.join(name);
+            // Overwrite whatever is there (a previous install or a stale copy).
+            let _ = std::fs::remove_file(&dest);
+            std::fs::copy(&found, &dest).map_err(|e| format!("couldn't install {name}: {e}"))?;
+        }
     let _ = std::fs::remove_dir_all(&unpack);
     Ok(dir.join("ffmpeg.exe"))
 }
@@ -369,9 +371,9 @@ fn online(input: &Path, key: &str, target_mb: f64, speed: &str) -> Result<Vec<Pa
         .build()
         .map_err(|e| format!("CloudConvert: {e}"))?;
     let target = (target_mb.max(0.5) * 1024.0 * 1024.0) as u64;
-    // A bitrate per step is what actually shrinks the file; the resolution
-    // keeps the quality reasonable at that bitrate.
-    for (width, height, bitrate) in [(1920u32, 1080u32, "4000k"), (1280, 720, "2000k"), (854, 480, "900k"), (640, 360, "450k")] {
+    // Two attempts at most: CloudConvert jobs cost usage, and a third file
+    // is not worth it. 1280x720 then 360p at a hard bitrate.
+    for (width, height, bitrate) in [(1280u32, 720u32, "2000k"), (640, 360, "450k")] {
         let out = convert_one(&client, key, input, &extension, width, height, bitrate, speed)?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         if size <= target {
@@ -438,7 +440,7 @@ fn convert_one(
         .map_err(|e| format!("CloudConvert upload: {e}"))?;
     check(response, "upload")?;
 
-    for _ in 0..300 {
+    for _ in 0..60 {
         std::thread::sleep(std::time::Duration::from_secs(3));
         let response = client
             .get(format!("https://api.cloudconvert.com/v2/jobs/{id}"))

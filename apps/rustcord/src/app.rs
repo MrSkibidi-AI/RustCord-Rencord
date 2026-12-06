@@ -200,6 +200,8 @@ pub struct RustCord {
     pub settings_tab: SettingsTab,
     /// Scroll to and open this plugin's settings the next time the tab draws.
     pub plugin_focus: Option<String>,
+    /// The small X on Discord's purple Streamer Mode bar.
+    pub streamer_bar_hidden: bool,
     pub shortcuts_open: bool,
     pub toasts: Vec<Toast>,
 
@@ -651,6 +653,7 @@ impl RustCord {
             settings_open: false,
             settings_tab: SettingsTab::Account,
             plugin_focus: None,
+            streamer_bar_hidden: false,
             shortcuts_open: false,
             toasts: Vec::new(),
             config_dir,
@@ -861,6 +864,15 @@ impl RustCord {
             app.screen = Screen::Main;
         }
         app
+    }
+
+    /// Whether MessageLogger lets Shift+trash remove a deleted message from the log.
+    pub(crate) fn logger_shift_delete(&self) -> bool {
+        self.rencord
+            .entries()
+            .iter()
+            .find(|e| e.enabled && e.meta.id == "MessageLogger")
+            .is_some_and(|e| e.settings.bool("shiftDelete"))
     }
 
     /// How many quick reactions the MoreReactions plugin asks for (3 by default).
@@ -3379,6 +3391,11 @@ impl RustCord {
 
     /// Delete at once, no question (the Shift trash button, or QuickDelete).
     pub fn delete_message_now(&mut self, channel: Id, msg: Id) {
+        if self.store.message(channel, msg).is_some_and(|m| m.meta.deleted) {
+            // A MessageLogger entry: remove it from the log, not from Discord.
+            self.store.remove_message(channel, msg);
+            return;
+        }
         let failed = self.store.message(channel, msg).is_some_and(|m| m.meta.failed || m.meta.pending);
         if failed {
             self.store.remove_message(channel, msg);
@@ -4307,6 +4324,7 @@ impl eframe::App for RustCord {
             crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
         }
         self.autoscroll.before_ui(ctx);
+        self.streamer_bar(ctx);
         self.title_bar(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),

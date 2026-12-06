@@ -2978,12 +2978,12 @@ impl RustCord {
         let mut open_output = false;
         let focus = self.plugin_focus.take();
         for (i, e) in self.rencord.entries().iter().enumerate() {
-            Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
+            Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(15.5).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(bold(e.meta.name).size(16.0).color(t.header_primary));
+                    ui.label(bold(e.meta.name).size(17.5).color(t.header_primary));
                     if e.meta.vencord_equivalent.is_some() {
-                        ui.label(RichText::new(" Vencord port ").size(10.5).strong().color(Color32::WHITE).background_color(t.accent));
+                        ui.label(RichText::new(" Vencord port ").size(11.5).strong().color(Color32::WHITE).background_color(t.accent));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let mut on = e.enabled;
@@ -2992,14 +2992,14 @@ impl RustCord {
                         }
                     });
                 });
-                ui.label(RichText::new(e.meta.description).color(t.text_normal));
+                ui.label(RichText::new(e.meta.description).size(15.5).color(t.text_normal));
                 if let Some(c) = &e.crashed {
                     ui.colored_label(t.danger, c);
                 }
-                ui.label(RichText::new(format!("by {}", e.meta.authors.join(", "))).size(11.5).color(t.text_muted));
+                ui.label(RichText::new(format!("by {}", e.meta.authors.join(", "))).size(12.5).color(t.text_muted));
                 if !e.settings.defs().is_empty() {
                     let focus_this = focus.as_deref() == Some(e.meta.id);
-                    let header = CollapsingHeader::new(RichText::new("Settings").color(t.header_secondary)).id_salt(("plugin_settings", i));
+                    let header = CollapsingHeader::new(RichText::new("Settings").size(15.0).color(t.header_secondary)).id_salt(("plugin_settings", i));
                     let header = if focus_this { header.open(Some(true)) } else { header };
                     let resp = header.show(ui, |ui| {
                         for def in e.settings.defs() {
