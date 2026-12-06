@@ -63,6 +63,14 @@ impl Updater {
         if !cfg!(windows) {
             return None;
         }
+        // This build carries the Rencord plugin ports; the stock updater would
+        // replace it with a plugin-less executable. The ports are rebased onto
+        // a new upstream tag by hand instead.
+        const PORTS_BUILD: bool = true;
+        if PORTS_BUILD {
+            log::info!("updater: Rencord ports build; automatic stock updates are off");
+            return None;
+        }
         // Dev aid (`RUSTCORD_DEV_UPDATE_FROM=<version>`): a development build
         // acts as the installed copy at that version, checking right away,
         // so an update can be tried from start to end (it goes to the real

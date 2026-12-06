@@ -80,7 +80,7 @@ impl EmojiRules {
 pub struct ClipHistoryDialog {
     pub channel: Id,
     pub at: egui::Pos2,
-    pub items: Vec<crate::clipboard::Clip>,
+    pub items: Vec<crate::clip_history::Item>,
     pub opened: u64,
 }
 
@@ -1019,12 +1019,13 @@ impl RustCord {
                 let mode = entry.settings.text("videoMode");
                 let key = entry.settings.text("cloudKey");
                 let scale = entry.settings.text("videoScale");
+                let speed = entry.settings.text("videoSpeed");
                 let ready = (mode == "online" && !key.trim().is_empty()) || crate::video_compress::find_ffmpeg().is_some();
-                ready.then_some((mode, key, scale))
+                ready.then_some((mode, key, scale, speed))
             });
-            if let (Some((mode, key, scale)), discord::model::UploadData::Disk(path)) = (plan, &data) {
+            if let (Some((mode, key, scale, speed)), discord::model::UploadData::Disk(path)) = (plan, &data) {
                 let target = (limit_mb as f64 - 0.6).max(1.0);
-                self.video_upload_job = Some((uri.clone(), crate::video_compress::start(path.clone(), mode, key, scale, target)));
+                self.video_upload_job = Some((uri.clone(), crate::video_compress::start(path.clone(), mode, key, scale, speed, target)));
                 compressing = true;
             }
         }

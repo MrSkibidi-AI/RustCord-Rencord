@@ -2975,6 +2975,8 @@ impl RustCord {
         let mut changes = Vec::new();
         let mut compress_video = false;
         let mut install_ffmpeg = false;
+        let mut open_output = false;
+        let focus = self.plugin_focus.take();
         for (i, e) in self.rencord.entries().iter().enumerate() {
             Frame::none().fill(t.bg_secondary).rounding(8.0).inner_margin(14.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2996,13 +2998,19 @@ impl RustCord {
                 }
                 ui.label(RichText::new(format!("by {}", e.meta.authors.join(", "))).size(11.5).color(t.text_muted));
                 if !e.settings.defs().is_empty() {
-                    CollapsingHeader::new(RichText::new("Settings").color(t.header_secondary)).id_salt(("plugin_settings", i)).show(ui, |ui| {
+                    let focus_this = focus.as_deref() == Some(e.meta.id);
+                    let header = CollapsingHeader::new(RichText::new("Settings").color(t.header_secondary)).id_salt(("plugin_settings", i));
+                    let header = if focus_this { header.open(Some(true)) } else { header };
+                    let resp = header.show(ui, |ui| {
                         for def in e.settings.defs() {
                             if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key)) {
                                 changes.push((i, def.key, v));
                             }
                         }
                     });
+                    if focus_this {
+                        ui.scroll_to_rect(resp.header_response.rect, Some(Align::TOP));
+                    }
                 }
                 if e.enabled && e.meta.id == rencord::plugins::auto_compress::ID {
                     ui.add_space(6.0);
@@ -3011,11 +3019,18 @@ impl RustCord {
                         if secondary_button(ui, t, label).clicked() && self.video_job.is_none() {
                             compress_video = true;
                         }
-                        if crate::video_compress::find_ffmpeg().is_none() {
-                            let label = if self.ffmpeg_job.is_some() { "Installing ffmpeg…" } else { "Install ffmpeg" };
-                            if secondary_button(ui, t, label).clicked() && self.ffmpeg_job.is_none() {
-                                install_ffmpeg = true;
-                            }
+                        let label = if self.ffmpeg_job.is_some() {
+                            "Installing ffmpeg…"
+                        } else if crate::video_compress::find_ffmpeg().is_some() {
+                            "Reinstall ffmpeg"
+                        } else {
+                            "Install ffmpeg"
+                        };
+                        if secondary_button(ui, t, label).clicked() && self.ffmpeg_job.is_none() {
+                            install_ffmpeg = true;
+                        }
+                        if secondary_button(ui, t, "Open compressed folder").clicked() {
+                            open_output = true;
                         }
                     });
                     ui.hyperlink_to("Get a CloudConvert API key", "https://cloudconvert.com/dashboard/api/v2/keys");
@@ -3035,14 +3050,23 @@ impl RustCord {
                 let mode = entry.map(|e| e.settings.text("videoMode")).unwrap_or_else(|| "local".into());
                 let key = entry.map(|e| e.settings.text("cloudKey")).unwrap_or_default();
                 let scale = entry.map(|e| e.settings.text("videoScale")).unwrap_or_else(|| "100".into());
+                let speed = entry.map(|e| e.settings.text("videoSpeed")).unwrap_or_else(|| "default".into());
                 let target = (self.upload_limit_mb() as f64 - 0.6).max(1.0);
-                self.video_job = Some(crate::video_compress::start(path, mode, key, scale, target));
+                self.video_job = Some(crate::video_compress::start(path, mode, key, scale, speed, target));
                 self.toast("Compressing the video…", false);
             }
         }
         if install_ffmpeg && self.ffmpeg_job.is_none() {
             self.ffmpeg_job = Some(crate::video_compress::install_ffmpeg());
             self.toast("Downloading ffmpeg (about 200 MB)…", false);
+        }
+        if open_output {
+            match self.last_video_output.as_ref().and_then(|p| p.parent()) {
+                Some(dir) => {
+                    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                }
+                None => self.toast("Compress a video first — its folder appears here.", true),
+            }
         }
     }
 

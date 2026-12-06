@@ -636,8 +636,60 @@ fn text_menu_row(ui: &mut Ui, t: &crate::style::Theme, label: &str, enabled: boo
     super::ctx_row(ui, t, None, label, None, false, enabled)
 }
 
-/// One clipboard-history row: an icon and a one-line description. Secrets
-/// (and everything in Streamer Mode) show only their first five characters.
+/// One clipboard-history row: an icon (or thumbnail), the preview (wrapped,
+/// up to about four lines) and when it was copied. Returns true if clicked.
+fn history_row(ui: &mut Ui, t: &crate::style::Theme, item: &crate::clip_history::Item, time: &str, streamer: bool) -> bool {
+    let (glyph, text) = clip_preview(&item.clip, streamer);
+    let image_bytes: Option<Vec<u8>> = match &item.clip {
+        crate::clipboard::Clip::Image(png) => Some(png.clone()),
+        crate::clipboard::Clip::Files(files) => files.first().filter(|p| is_image_path(p)).and_then(|p| {
+            std::fs::metadata(p).ok().filter(|m| m.len() <= 8 * 1024 * 1024)?;
+            std::fs::read(p).ok()
+        }),
+        crate::clipboard::Clip::Text(_) => None,
+    };
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        if let Some(bytes) = image_bytes {
+            if let Some(texture) = history_texture(ui.ctx(), &bytes) {
+                let (rect, resp) = ui.allocate_exact_size(vec2(100.0, 100.0), Sense::click());
+                egui::Image::new((texture.id(), rect.size())).paint_at(ui, rect);
+                if streamer {
+                    ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(235));
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::LOCK, icon_font(22.0), Color32::WHITE);
+                }
+                clicked |= resp.clicked();
+            }
+        } else {
+            ui.label(RichText::new(glyph).font(icon_font(17.0)).color(t.interactive_normal));
+        }
+        ui.vertical(|ui| {
+            let resp = ui.add(egui::Label::new(RichText::new(text).size(13.0).color(t.text_normal)).wrap());
+            clicked |= resp.clicked();
+            ui.label(RichText::new(time).size(10.5).color(t.text_muted));
+        });
+    });
+    clicked
+}
+
+fn is_image_path(path: &std::path::Path) -> bool {
+    matches!(path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(), Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"))
+}
+
+fn history_texture(ctx: &egui::Context, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    use std::hash::{Hash, Hasher};
+    let image = image::load_from_memory(bytes).ok()?.thumbnail(100, 100).to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    let name = format!("clip-history-{:x}", hasher.finish());
+    Some(ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR))
+}
+
+fn format_clip_time(at: std::time::SystemTime) -> String {
+    let local = chrono::DateTime::<chrono::Utc>::from(at).with_timezone(&chrono::Local);
+    local.format("%b %d, %H:%M").to_string()
+}
 fn clip_preview(clip: &crate::clipboard::Clip, streamer: bool) -> (&'static str, String) {
     let hide = |text: String| {
         if streamer || looks_like_secret(&text) {
@@ -650,8 +702,8 @@ fn clip_preview(clip: &crate::clipboard::Clip, streamer: bool) -> (&'static str,
     match clip {
         crate::clipboard::Clip::Text(text) => {
             let flat = text.replace(['\r', '\n'], " ");
-            let mut preview: String = flat.trim().chars().take(70).collect();
-            if flat.trim().chars().count() > 70 {
+            let mut preview: String = flat.trim().chars().take(160).collect();
+            if flat.trim().chars().count() > 160 {
                 preview.push('…');
             }
             (icon::COPY, if preview.is_empty() { "(empty text)".into() } else { hide(preview) })
@@ -3960,7 +4012,7 @@ impl RustCord {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let focused = ui.memory(|m| m.has_focus(id));
-        if focused && ui.input(|i| i.modifiers.alt && i.key_pressed(Key::V)) {
+        if focused && ui.input(|i| i.modifiers.command && i.modifiers.alt && i.key_pressed(Key::V)) {
             let at = self.compose.composer_rect.map_or_else(|| ui.cursor().left_top(), |(_, r)| r.left_top() - vec2(0.0, 6.0));
             self.clip_history = Some(crate::features::ClipHistoryDialog { channel: ch, at, items: crate::clip_history::items(), opened: ui.ctx().cumulative_pass_nr() });
             self.compose.paste_key = false;
@@ -4251,14 +4303,22 @@ impl RustCord {
                         ui.allocate_exact_size(vec2(32.0, 56.0), Sense::click())
                     };
 
-                    // MessageTranslate: a globe that turns auto-translation on/off.
+                    // MessageTranslate: Vencord's translate icon, grey off / green on.
                     if let Some(idx) = translate {
                         let (r, b) = button(ui, true);
-                        let c = if translate_on || b.hovered() { t.interactive_hover } else { t.interactive_normal };
-                        super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(20.0, 20.0)), icon::TRANSLATE, c);
-                        let tip = if translate_on { "Disable message translation" } else { "Enable message translation" };
-                        if b.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        let color = if translate_on { Color32::from_rgb(35, 165, 90) } else if b.hovered() { t.interactive_hover } else { t.interactive_normal };
+                        let svg = include_bytes!("../../assets/translate.svg");
+                        egui::Image::new(super::add_server::tinted_svg("translate", svg, color))
+                            .paint_at(ui, Rect::from_center_size(r.center(), vec2(20.0, 20.0)));
+                        let tip = if translate_on { "Disable message translation (double-click for settings)" } else { "Enable message translation (double-click for settings)" };
+                        let resp = b.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand);
+                        if resp.clicked() {
                             self.rencord.set_setting(idx, "autoTranslate", rencord::SettingValue::Bool(!translate_on));
+                        }
+                        if resp.double_clicked() {
+                            self.settings_open = true;
+                            self.settings_tab = crate::app::SettingsTab::Plugins;
+                            self.plugin_focus = Some(rencord::plugins::message_translate::ID.to_string());
                         }
                     }
 
@@ -4534,9 +4594,9 @@ impl RustCord {
                         ui.set_width(300.0);
                         ui.spacing_mut().item_spacing.y = 1.0;
                         ui.label(RichText::new("PASTE FROM CLIPBOARD").size(10.5).color(t.text_muted));
-                        for (i, clip) in popup.items.iter().enumerate().take(10) {
-                            let (glyph, text) = clip_preview(clip, self.prefs.streamer_mode);
-                            if super::ctx_row(ui, &t, Some(glyph), &text, None, false, true).clicked() {
+                        for (i, item) in popup.items.iter().enumerate().take(10) {
+                            let time = format_clip_time(item.at);
+                            if history_row(ui, &t, item, &time, self.prefs.streamer_mode) {
                                 pick = Some(i);
                             }
                         }
@@ -4547,7 +4607,7 @@ impl RustCord {
             });
         let outside = now > popup.opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p)));
         if let Some(i) = pick {
-            match popup.items[i].clone() {
+            match popup.items[i].clip.clone() {
                 crate::clipboard::Clip::Text(text) => {
                     let draft = self.drafts.entry(popup.channel).or_default();
                     draft.push_str(&text);
@@ -4624,7 +4684,7 @@ impl RustCord {
                                 choice = Some(n);
                             }
                         }
-                        if super::ctx_row(ui, &t, None, "Paste from Clipboard", Some("Alt+V"), false, true).clicked() {
+                        if super::ctx_row(ui, &t, None, "Paste from Clipboard", Some("Ctrl+Alt+V"), false, true).clicked() {
                             choice = Some(5);
                         }
                         menu_separator(ui, &t);

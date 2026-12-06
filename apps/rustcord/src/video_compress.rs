@@ -16,12 +16,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 
-pub fn start(input: PathBuf, mode: String, key: String, scale: String, target_mb: f64) -> Receiver<Result<Vec<PathBuf>, String>> {
+pub fn start(input: PathBuf, mode: String, key: String, scale: String, speed: String, target_mb: f64) -> Receiver<Result<Vec<PathBuf>, String>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let result = match mode.as_str() {
-            "online" => online(&input, &key, target_mb),
-            _ => local(&input, &scale, target_mb),
+            "online" => online(&input, &key, target_mb, &speed),
+            _ => local(&input, &scale, target_mb, &speed),
         };
         let _ = tx.send(result);
     });
@@ -223,8 +223,13 @@ fn even(n: u32) -> u32 {
     n & !1
 }
 
-fn local(input: &Path, scale: &str, target_mb: f64) -> Result<Vec<PathBuf>, String> {
-    let ffmpeg = find_ffmpeg().ok_or("ffmpeg.exe not found — click \"Install ffmpeg\" below, put it next to rustcord.exe, or add it to PATH")?;
+fn local(input: &Path, scale: &str, target_mb: f64, speed: &str) -> Result<Vec<PathBuf>, String> {
+    let ffmpeg = find_ffmpeg().ok_or("ffmpeg.exe not found — click \"Reinstall ffmpeg\" below, put it next to rustcord.exe, or add it to PATH")?;
+    let preset = match speed {
+        "slow" => "slow",
+        "fast" => "veryfast",
+        _ => "medium",
+    };
     let probe = probe(input)?;
     let cap = scale.parse::<f64>().unwrap_or(100.0).clamp(10.0, 100.0) / 100.0;
     let target_bits = target_mb.max(0.5) * 1024.0 * 1024.0 * 8.0;
@@ -255,7 +260,7 @@ fn local(input: &Path, scale: &str, target_mb: f64) -> Result<Vec<PathBuf>, Stri
         let out = if parts == 1 { output_path(input) } else { part_path(input, part + 1, parts) };
         let mut attempt = 0;
         loop {
-            let current = match encode_part(&ffmpeg, ffmpeg_dir(), input, &out, part, segment, width, height, fps, video_kbps, audio) {
+            let current = match encode_part(&ffmpeg, ffmpeg_dir(), input, &out, part, segment, width, height, fps, video_kbps, audio, preset) {
                 Ok(()) => out.clone(),
                 Err(e) => return Err(e),
             };
@@ -293,6 +298,7 @@ fn encode_part(
     fps: u32,
     video_kbps: f64,
     audio_kbps: u32,
+    preset: &str,
 ) -> Result<(), String> {
     let stats = format!("rustcord-pass-{}-{}.log", std::process::id(), part);
     let rate = format!("{:.0}k", video_kbps);
@@ -309,7 +315,7 @@ fn encode_part(
         command
             .args(["-y", "-i"])
             .arg(input)
-            .args(["-c:v", "libx265", "-preset", "fast", "-b:v", &rate, "-maxrate", &maxrate, "-bufsize", &bufsize])
+            .args(["-c:v", "libx265", "-preset", preset, "-b:v", &rate, "-maxrate", &maxrate, "-bufsize", &bufsize])
             .args(["-pix_fmt", "yuv420p", "-vf", &filter, "-x265-params", &format!("pass=1:stats={stats}"), "-an", "-f", "null", "-"])
             .output()
             .map_err(|e| format!("couldn't start ffmpeg: {e}"))?
@@ -327,7 +333,7 @@ fn encode_part(
     let result = command
         .args(["-y", "-i"])
         .arg(input)
-        .args(["-c:v", "libx265", "-preset", "fast", "-b:v", &rate, "-maxrate", &maxrate, "-bufsize", &bufsize])
+        .args(["-c:v", "libx265", "-preset", preset, "-b:v", &rate, "-maxrate", &maxrate, "-bufsize", &bufsize])
         .args(["-pix_fmt", "yuv420p", "-vf", &filter, "-x265-params", &format!("pass=2:stats={stats}"), "-sn", "-map_metadata", "-1"])
         .args(["-c:a", "aac", "-b:a", &format!("{audio_kbps}k"), "-movflags", "+faststart", "-tag:v", "hvc1"])
         .arg(out)
@@ -352,7 +358,7 @@ fn check(response: reqwest::blocking::Response, what: &str) -> Result<reqwest::b
     Err(format!("CloudConvert {what}: {status} — {detail}"))
 }
 
-fn online(input: &Path, key: &str, target_mb: f64) -> Result<Vec<PathBuf>, String> {
+fn online(input: &Path, key: &str, target_mb: f64, speed: &str) -> Result<Vec<PathBuf>, String> {
     if key.trim().is_empty() {
         return Err("Add a CloudConvert API key in AutoCompress settings".into());
     }
@@ -363,13 +369,15 @@ fn online(input: &Path, key: &str, target_mb: f64) -> Result<Vec<PathBuf>, Strin
         .build()
         .map_err(|e| format!("CloudConvert: {e}"))?;
     let target = (target_mb.max(0.5) * 1024.0 * 1024.0) as u64;
-    // Without a probe, step down and check the size each time.
-    for (width, height, crf) in [(1920u32, 1080u32, 26u32), (1280, 720, 28), (854, 480, 30), (640, 360, 32)] {
-        let out = convert_one(&client, key, input, &extension, width, height, crf)?;
+    // A bitrate per step is what actually shrinks the file; the resolution
+    // keeps the quality reasonable at that bitrate.
+    for (width, height, bitrate) in [(1920u32, 1080u32, "4000k"), (1280, 720, "2000k"), (854, 480, "900k"), (640, 360, "450k")] {
+        let out = convert_one(&client, key, input, &extension, width, height, bitrate, speed)?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         if size <= target {
             return Ok(vec![out]);
         }
+        let _ = std::fs::remove_file(&out);
     }
     Err("CloudConvert couldn't get it under the limit; try the Local mode with ffmpeg.".into())
 }
@@ -381,8 +389,14 @@ fn convert_one(
     extension: &str,
     width: u32,
     height: u32,
-    crf: u32,
+    bitrate: &str,
+    speed: &str,
 ) -> Result<PathBuf, String> {
+    let preset = match speed {
+        "slow" => "slow",
+        "fast" => "veryfast",
+        _ => "medium",
+    };
     let tasks = serde_json::json!({
         "tasks": {
             "import": { "operation": "import/upload" },
@@ -392,7 +406,7 @@ fn convert_one(
                 "input_format": extension,
                 "output_format": "mp4",
                 "engine": "ffmpeg",
-                "options": { "width": width, "height": height, "crf": crf, "preset": "veryfast" }
+                "options": { "width": width, "height": height, "video_bitrate": bitrate, "preset": preset }
             },
             "export": { "operation": "export/url", "input": "convert" }
         }

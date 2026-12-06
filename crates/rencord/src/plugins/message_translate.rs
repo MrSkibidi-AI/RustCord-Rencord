@@ -140,6 +140,7 @@ impl Plugin for MessageTranslate {
             SettingDef::bool("autoTranslate", "Auto translate", "Translate messages as they appear.", true),
             SettingDef::bool("skipOwnMessages", "Skip own messages", "Don't translate messages you sent.", true),
             SettingDef::bool("skipBotMessages", "Skip bot messages", "Don't translate messages from bots.", false),
+            SettingDef::bool("skipFriendMessages", "Skip friends' messages", "Don't translate messages from people on your friends list.", true),
             SettingDef::text("ignoredGuilds", "Ignored servers", "Comma-separated server IDs to leave alone.", "", false),
             SettingDef::text("ignoredChannels", "Ignored channels", "Comma-separated channel IDs to leave alone.", "", false),
             SettingDef::text("ignoredUsers", "Ignored users", "Comma-separated user IDs to leave alone.", "", false),
@@ -166,6 +167,9 @@ impl Plugin for MessageTranslate {
             return None;
         }
         if cx.settings.bool("skipBotMessages") && msg.author.bot {
+            return None;
+        }
+        if cx.settings.bool("skipFriendMessages") && cx.is_friend(msg.author.id) {
             return None;
         }
         if ignored(&cx.settings.text("ignoredUsers"), msg.author.id)

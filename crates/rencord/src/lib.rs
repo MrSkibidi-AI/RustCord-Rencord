@@ -38,6 +38,22 @@ pub struct Cx<'a> {
     pub settings: &'a PluginSettings,
 }
 
+/// Who the logged-in user is friends with, refreshed by the client. Kept
+/// outside `Cx` so every plugin/test can construct one without extra state.
+static FRIENDS: std::sync::Mutex<Option<std::collections::HashSet<Id>>> = std::sync::Mutex::new(None);
+
+pub fn set_friends(friends: std::collections::HashSet<Id>) {
+    if let Ok(mut current) = FRIENDS.lock() {
+        *current = Some(friends);
+    }
+}
+
+impl Cx<'_> {
+    pub fn is_friend(&self, user: Id) -> bool {
+        FRIENDS.lock().ok().and_then(|friends| friends.as_ref().map(|set| set.contains(&user))).unwrap_or(false)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeleteAction {
     /// Drop the message from the client (default Discord behaviour).

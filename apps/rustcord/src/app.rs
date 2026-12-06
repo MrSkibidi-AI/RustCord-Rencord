@@ -198,6 +198,8 @@ pub struct RustCord {
 
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
+    /// Scroll to and open this plugin's settings the next time the tab draws.
+    pub plugin_focus: Option<String>,
     pub shortcuts_open: bool,
     pub toasts: Vec<Toast>,
 
@@ -227,6 +229,8 @@ pub struct RustCord {
     pub ffmpeg_job: Option<std::sync::mpsc::Receiver<Result<std::path::PathBuf, String>>>,
     /// A video upload being compressed before sending: (upload uri, worker).
     pub video_upload_job: Option<(String, std::sync::mpsc::Receiver<Result<Vec<std::path::PathBuf>, String>>)>,
+    /// Where the last compressed video landed (for "Open compressed folder").
+    pub last_video_output: Option<std::path::PathBuf>,
     /// A message waiting for "Delete this message?".
     pub confirm_delete: Option<(Id, Id)>,
     /// Channel or category being dragged in the channel list.
@@ -646,6 +650,7 @@ impl RustCord {
             picking: false,
             settings_open: false,
             settings_tab: SettingsTab::Account,
+            plugin_focus: None,
             shortcuts_open: false,
             toasts: Vec::new(),
             config_dir,
@@ -663,6 +668,7 @@ impl RustCord {
             video_job: None,
             ffmpeg_job: None,
             video_upload_job: None,
+            last_video_output: None,
             confirm_delete: None,
             channel_drag: None,
             rail_drag: None,
@@ -978,6 +984,7 @@ impl RustCord {
                         }
                     }
                     let text = if paths.len() > 1 { format!("Video compressed into {} parts and attached.", paths.len()) } else { "Video compressed and attached.".into() };
+                    self.last_video_output = paths.first().cloned();
                     self.toast(text.clone(), false);
                     self.notify_video(&text);
                 }
@@ -998,6 +1005,7 @@ impl RustCord {
             Ok(Ok(paths)) => {
                 self.video_job = None;
                 let text = if paths.len() > 1 { format!("Video compressed into {} parts.", paths.len()) } else { paths.first().map(|p| format!("Video compressed: {}", p.display())).unwrap_or_else(|| "Video compressed.".into()) };
+                self.last_video_output = paths.first().cloned();
                 self.toast(text.clone(), false);
                 self.notify_video(&text);
             }
@@ -4226,6 +4234,8 @@ impl eframe::App for RustCord {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
+        let friends: std::collections::HashSet<Id> = self.store.relationships.iter().filter(|(_, r)| r.kind == 1).map(|(id, _)| *id).collect();
+        rencord::set_friends(friends);
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};

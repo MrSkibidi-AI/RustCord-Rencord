@@ -14,7 +14,13 @@ const MAX_ITEMS: usize = 20;
 /// A few screenshots weigh this much; drop the oldest rather than grow forever.
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
-static ITEMS: Mutex<Vec<Clip>> = Mutex::new(Vec::new());
+#[derive(Clone)]
+pub struct Item {
+    pub clip: Clip,
+    pub at: std::time::SystemTime,
+}
+
+static ITEMS: Mutex<Vec<Item>> = Mutex::new(Vec::new());
 static STARTED: AtomicBool = AtomicBool::new(false);
 
 pub fn start() {
@@ -41,10 +47,10 @@ pub fn start() {
 
 fn remember(clip: Clip) {
     let Ok(mut items) = ITEMS.lock() else { return };
-    items.retain(|c| c != &clip);
-    items.insert(0, clip);
+    items.retain(|item| item.clip != clip);
+    items.insert(0, Item { clip, at: std::time::SystemTime::now() });
     items.truncate(MAX_ITEMS);
-    while items.len() > 1 && items.iter().map(size).sum::<usize>() > MAX_BYTES {
+    while items.len() > 1 && items.iter().map(|item| size(&item.clip)).sum::<usize>() > MAX_BYTES {
         items.pop();
     }
 }
@@ -58,6 +64,6 @@ fn size(clip: &Clip) -> usize {
 }
 
 /// Newest first. A copy, so the UI doesn't hold the lock while drawing.
-pub fn items() -> Vec<Clip> {
+pub fn items() -> Vec<Item> {
     ITEMS.lock().map(|v| v.clone()).unwrap_or_default()
 }

@@ -1367,7 +1367,7 @@ impl ReactionEmoji {
     pub fn same(&self, other: &ReactionEmoji) -> bool {
         match (self.id, other.id) {
             (Some(a), Some(b)) => a == b,
-            (None, None) => self.name == other.name,
+            (None, None) => self.api_path() == other.api_path(),
             _ => false,
         }
     }
@@ -1377,7 +1377,9 @@ impl ReactionEmoji {
     pub fn api_path(&self) -> String {
         let raw = match self.id {
             Some(id) => format!("{}:{}", self.name.as_deref().unwrap_or("_"), id),
-            None => self.name.clone().unwrap_or_default(),
+            // Discord rejects Unicode reactions with presentation selectors
+            // (`%EF%B8%8F`): ❌️ must be sent as ❌.
+            None => self.name.as_deref().unwrap_or_default().chars().filter(|c| !matches!(c, '\u{fe0f}' | '\u{fe0e}')).collect(),
         };
         raw.bytes()
             .map(|b| match b {
@@ -1781,5 +1783,16 @@ mod activity_tests {
         assert_eq!(a.asset_url("123").as_deref(), Some("https://cdn.discordapp.com/app-assets/7/123.png?size=160"));
         assert_eq!(a.asset_url("https://ip-logger.example/pixel.png"), None);
         assert_eq!(a.asset_url("http://ip-logger.example/pixel.png"), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unicode_reaction_paths_drop_variation_selectors() {
+        assert_eq!(ReactionEmoji::unicode("\u{274c}\u{fe0f}").api_path(), "%E2%9D%8C");
+        assert!(ReactionEmoji::unicode("\u{274c}\u{fe0f}").same(&ReactionEmoji::unicode("\u{274c}")));
     }
 }

@@ -82,6 +82,15 @@ impl Plugin for AutoCompress {
                     options: &[("100", "Original"), ("85", "15% smaller"), ("75", "25% smaller"), ("67", "33% smaller")],
                 },
             },
+            SettingDef {
+                key: "videoSpeed",
+                label: "Video speed",
+                description: "Slow gives the smallest file for the same quality; fast finishes sooner.",
+                kind: SettingKind::Select {
+                    default: "default",
+                    options: &[("slow", "Slow"), ("default", "Default (Recommended)"), ("fast", "Fast")],
+                },
+            },
             SettingDef::text("cloudKey", "CloudConvert API key", "Only used by the Online mode. Create one at cloudconvert.com/dashboard/api/v2/keys.", "API key", false),
             SettingDef::text("notifyWebhook", "Notification webhook", "Optional Discord webhook URL; posts a line when a video finishes. Webhooks post to a server channel, not DMs.", "https://discord.com/api/webhooks/…", false),
         ]
