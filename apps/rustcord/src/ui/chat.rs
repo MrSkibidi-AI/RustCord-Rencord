@@ -654,6 +654,7 @@ fn history_row(ui: &mut Ui, t: &crate::style::Theme, item: &crate::clip_history:
             if let Some(texture) = history_texture(ui.ctx(), &bytes) {
                 let (rect, resp) = ui.allocate_exact_size(vec2(100.0, 100.0), Sense::click());
                 egui::Image::new((texture.id(), rect.size())).paint_at(ui, rect);
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if streamer {
                     ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(235));
                     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::LOCK, icon_font(22.0), Color32::WHITE);
@@ -664,7 +665,8 @@ fn history_row(ui: &mut Ui, t: &crate::style::Theme, item: &crate::clip_history:
             ui.label(RichText::new(glyph).font(icon_font(17.0)).color(t.interactive_normal));
         }
         ui.vertical(|ui| {
-            let resp = ui.add(egui::Label::new(RichText::new(text).size(13.0).color(t.text_normal)).wrap());
+            let button = egui::Button::new(RichText::new(text).size(13.0).color(t.text_normal)).frame(false).wrap();
+            let resp = ui.add(button).on_hover_cursor(egui::CursorIcon::PointingHand);
             clicked |= resp.clicked();
             ui.label(RichText::new(time).size(10.5).color(t.text_muted));
         });
@@ -4012,11 +4014,18 @@ impl RustCord {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let focused = ui.memory(|m| m.has_focus(id));
-        if focused && ui.input(|i| i.modifiers.command && i.modifiers.alt && i.key_pressed(Key::V)) {
+        if focused && ui.input(|i| i.modifiers.alt && !i.modifiers.command && i.key_pressed(Key::V)) {
             let at = self.compose.composer_rect.map_or_else(|| ui.cursor().left_top(), |(_, r)| r.left_top() - vec2(0.0, 6.0));
             self.clip_history = Some(crate::features::ClipHistoryDialog { channel: ch, at, items: crate::clip_history::items(), opened: ui.ctx().cumulative_pass_nr() });
+            // Alt+V must not also type a "v" or paste the newest item.
             self.compose.paste_key = false;
-            ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+            ui.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::Paste(_) => false,
+                    egui::Event::Text(t) => !t.eq_ignore_ascii_case("v"),
+                    _ => true,
+                });
+            });
         }
         // While the command list is up, arrows move in it and Enter/Tab pick.
         let listing = {
@@ -4684,7 +4693,7 @@ impl RustCord {
                                 choice = Some(n);
                             }
                         }
-                        if super::ctx_row(ui, &t, None, "Paste from Clipboard", Some("Ctrl+Alt+V"), false, true).clicked() {
+                        if text_menu_row(ui, &t, "Paste from Clipboard", true).clicked() {
                             choice = Some(5);
                         }
                         menu_separator(ui, &t);

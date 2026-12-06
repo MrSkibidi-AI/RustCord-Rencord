@@ -15,7 +15,7 @@ impl Plugin for SilentTyping {
             id: "SilentTyping",
             name: "SilentTyping",
             description: "Prevents sending typing indicators so others don't see when you're typing.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: Some("SilentTyping"),
             default_enabled: false,
         }

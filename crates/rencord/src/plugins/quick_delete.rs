@@ -14,7 +14,7 @@ impl Plugin for QuickDelete {
             id: ID,
             name: "QuickDelete",
             description: "Deletes from the right-click / three-dot menu without asking first.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: None,
             default_enabled: false,
         }

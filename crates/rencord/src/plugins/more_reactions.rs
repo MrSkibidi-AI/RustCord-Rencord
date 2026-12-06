@@ -13,7 +13,7 @@ impl Plugin for MoreReactions {
             id: ID,
             name: "MoreReactions",
             description: "Sets how many quick reactions appear when hovering a message (0–10).",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: None,
             default_enabled: false,
         }

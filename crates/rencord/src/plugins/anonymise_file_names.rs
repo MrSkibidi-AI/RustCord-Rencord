@@ -70,7 +70,7 @@ impl Plugin for AnonymiseFileNames {
             id: "AnonymiseFileNames",
             name: "AnonymiseFileNames",
             description: "Renames files you upload so the original name isn't shared.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: Some("AnonymiseFileNames"),
             default_enabled: false,
         }

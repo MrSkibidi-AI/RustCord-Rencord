@@ -66,7 +66,7 @@ impl Plugin for SendTimestamps {
             id: "SendTimestamps",
             name: "SendTimestamps",
             description: "Write a time in backticks, like `17:30`, and it's sent as a Discord timestamp.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: Some("SendTimestamps"),
             default_enabled: false,
         }

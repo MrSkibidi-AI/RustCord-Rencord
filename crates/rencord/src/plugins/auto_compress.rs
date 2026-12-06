@@ -50,7 +50,7 @@ impl Plugin for AutoCompress {
             id: ID,
             name: "AutoCompress",
             description: "Shrinks images over Discord's upload limit instead of letting the send fail.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: None,
             default_enabled: false,
         }

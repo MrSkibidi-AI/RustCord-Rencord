@@ -111,7 +111,7 @@ impl Plugin for MessageTranslate {
             id: ID,
             name: "MessageTranslate",
             description: "Automatically translates incoming messages into your language.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: Some("MessageTranslate"),
             default_enabled: false,
         }

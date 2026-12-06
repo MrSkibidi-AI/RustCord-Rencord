@@ -15,7 +15,7 @@ impl Plugin for DragScroll {
             id: ID,
             name: "DragScroll",
             description: "Scroll lists by dragging them, like a phone. Off lets drags select text.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: None,
             default_enabled: false,
         }

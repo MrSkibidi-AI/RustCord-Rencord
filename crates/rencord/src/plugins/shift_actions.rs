@@ -14,7 +14,7 @@ impl Plugin for ShiftActions {
             id: ID,
             name: "ShiftActions",
             description: "Hold Shift on a message for copy, pin, mark unread, link, speak and copy-ID buttons.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: None,
             default_enabled: false,
         }

@@ -64,7 +64,7 @@ impl Plugin for Unindent {
             id: "Unindent",
             name: "Unindent",
             description: "Trims the common leading indentation from code blocks you send.",
-            authors: &["RustCord"],
+            authors: &["Deepseek V4.1 Flash"],
             vencord_equivalent: Some("Unindent"),
             default_enabled: false,
         }
