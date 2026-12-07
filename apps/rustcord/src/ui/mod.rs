@@ -8,6 +8,7 @@ mod compose_tools;
 mod connections;
 mod embeds;
 pub mod reactions;
+pub mod remix;
 mod expression;
 pub mod forum;
 mod friends;
@@ -458,6 +459,7 @@ impl RustCord {
         self.context_menu_ui(ctx);
         self.clip_history_ui(ctx);
         self.delete_confirm_ui(ctx);
+        self.remix_ui(ctx);
         self.moderation_ui(ctx);        self.guild_dialog_ui(ctx);
         self.dm_menu_ui(ctx);
         self.app_directory_ui(ctx);

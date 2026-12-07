@@ -10,6 +10,7 @@ discord = { path = "../../crates/discord" }
 rencord = { path = "../../crates/rencord" }
 voice = { path = "../../crates/voice" }
 chrono = "0.4"
+ab_glyph = "0.2"
 directories = "5"
 eframe = "0.29"
 egui_extras = { version = "0.29", features = ["image", "file", "gif", "svg", "datepicker"] }

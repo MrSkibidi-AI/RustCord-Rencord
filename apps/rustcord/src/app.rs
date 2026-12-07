@@ -207,6 +207,11 @@ pub struct RustCord {
     pub streamer_check_at: std::time::Instant,
     /// Filter in Settings → Rencord Plugins.
     pub plugin_search: String,
+    /// The Remix editor, if open.
+    pub remix: Option<crate::ui::remix::RemixState>,
+    /// A chat image being downloaded for Remix.
+    pub remix_pending: Option<std::sync::mpsc::Receiver<Result<image::RgbaImage, String>>>,
+    pub remix_pending_name: Option<(Id, String)>,
     pub shortcuts_open: bool,
     pub toasts: Vec<Toast>,
 
@@ -662,6 +667,9 @@ impl RustCord {
             streamer_app_running: false,
             streamer_check_at: std::time::Instant::now(),
             plugin_search: String::new(),
+            remix: None,
+            remix_pending: None,
+            remix_pending_name: None,
             shortcuts_open: false,
             toasts: Vec::new(),
             config_dir,
@@ -4270,6 +4278,7 @@ impl eframe::App for RustCord {
         let friends: std::collections::HashSet<Id> = self.store.relationships.iter().filter(|(_, r)| r.kind == 1).map(|(id, _)| *id).collect();
         rencord::set_friends(friends);
         self.auto_streamer_tick();
+        self.remix_tick();
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};

@@ -796,7 +796,7 @@ fn menu_separator(ui: &mut Ui, t: &crate::style::Theme) {
 
 /// A pending upload: preview, name, size and a trash button that overhangs
 /// the top-right corner (Serein's design).
-fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload) -> (bool, bool) {
+fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::PendingUpload, remix: bool) -> (bool, bool, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(176.0, 168.0), Sense::hover());
     ui.painter().rect(rect, 8.0, t.bg_secondary, Stroke::new(1.0_f32, t.bg_tertiary));
     let preview = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(160.0, 108.0));
@@ -845,7 +845,17 @@ fn upload_tile(ui: &mut Ui, t: &crate::style::Theme, u: &crate::features::Pendin
     ui.painter().rect(spoiler_rect, 6.0, if spoiler_hover { t.bg_secondary } else { t.bg_primary }, Stroke::new(1.0_f32, t.bg_tertiary));
     super::paint_icon(ui.painter(), Rect::from_center_size(spoiler_rect.center(), vec2(16.0, 16.0)), icon::SPOILER, spoiler_color);
     let spoiler = spoiler_resp.on_hover_text(if spoiler_on { "Remove spoiler" } else { "Mark as spoiler" }).clicked();
-    (remove, spoiler)
+
+    let mut remix_clicked = false;
+    if remix && u.is_image {
+        let remix_rect = Rect::from_min_size(pos2(spoiler_rect.left() - 40.0, trash.top()), vec2(36.0, 36.0));
+        let remix_resp = ui.interact(remix_rect, egui::Id::new(("upload_remix", &u.uri)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let remix_hover = remix_resp.hovered();
+        ui.painter().rect(remix_rect, 6.0, if remix_hover { t.bg_secondary } else { t.bg_primary }, Stroke::new(1.0_f32, t.bg_tertiary));
+        super::paint_icon(ui.painter(), Rect::from_center_size(remix_rect.center(), vec2(16.0, 16.0)), icon::EDIT, if remix_hover { t.interactive_hover } else { t.text_muted });
+        remix_clicked = remix_resp.on_hover_text("Remix image").clicked();
+    }
+    (remove, spoiler, remix_clicked)
 }
 
 impl RustCord {
@@ -4200,7 +4210,8 @@ impl RustCord {
         let placeholder = if channel.guild_id.is_some() { format!("Message #{name}") } else { format!("Message @{name}") };
 
         let has_uploads = self.uploads.get(&ch).is_some_and(|u| !u.is_empty());
-        let (mut plus, mut emoji_at, mut remove, mut gif_at, mut spoiler) = (None, None, None, None, None);
+        let (mut plus, mut emoji_at, mut remove, mut gif_at, mut spoiler, mut remix_upload) = (None, None, None, None, None, None);
+        let remix_enabled = self.rencord.enabled(rencord::plugins::remix::ID).is_some();
         let (mut gift, mut sticker_at) = (false, None);
         // The GIF / sticker / emoji buttons (clicks there toggle the picker).
         let mut expr_buttons = Rect::NOTHING;
@@ -4228,12 +4239,15 @@ impl RustCord {
                                 ui.spacing_mut().item_spacing.x = 16.0;
                                 ui.add_space(12.0);
                                 for (i, u) in list.iter().enumerate() {
-                                    let (remove_clicked, spoiler_clicked) = upload_tile(ui, &t, u);
+                                    let (remove_clicked, spoiler_clicked, remix_clicked) = upload_tile(ui, &t, u, remix_enabled);
                                     if remove_clicked {
                                         remove = Some(i);
                                     }
                                     if spoiler_clicked {
                                         spoiler = Some(i);
+                                    }
+                                    if remix_clicked {
+                                        remix_upload = Some(i);
                                     }
                                 }
                             });
@@ -4555,6 +4569,9 @@ impl RustCord {
                     None => format!("SPOILER_{}", u.name),
                 };
             }
+        }
+        if let Some(i) = remix_upload {
+            self.open_remix_upload(ch, i);
         }
         if let Some(r) = plus {
             self.toggle_plus_menu(ch, r);
@@ -4895,6 +4912,7 @@ impl RustCord {
             Plugin(usize, &'static str),
             CopyImage,
             SaveImage,
+            RemixImage,
             CopyMediaLink,
             OpenMediaLink,
         }
@@ -4994,6 +5012,11 @@ impl RustCord {
                             if menu_row(ui, &t, icon::DOWNLOAD, "Save Image", false, false).clicked() {
                                 choice = Some(Choice::SaveImage);
                             }
+                            if self.rencord.enabled(rencord::plugins::remix::ID).is_some()
+                                && menu_row(ui, &t, icon::EDIT, "Remix Image", false, false).clicked()
+                            {
+                                choice = Some(Choice::RemixImage);
+                            }
                             menu_separator(ui, &t);
                             if menu_row(ui, &t, icon::LINK, "Copy Link", false, false).clicked() {
                                 choice = Some(Choice::CopyMediaLink);
@@ -5039,6 +5062,11 @@ impl RustCord {
                 Choice::SaveImage => {
                     if let Some((image, _)) = &media {
                         crate::media_copy::request(image, crate::media_copy::Kind::Save);
+                    }
+                }
+                Choice::RemixImage => {
+                    if let Some((image, name)) = &media {
+                        self.open_remix_url(c, name.clone(), image.clone());
                     }
                 }
                 Choice::CopyMediaLink => {
