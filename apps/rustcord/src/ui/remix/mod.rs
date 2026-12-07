@@ -273,6 +273,7 @@ pub struct RemixState {
     pub zoom: f32,
     pub pan: Vec2,
     pan_drag: bool,
+    emoji_hover: Option<&'static str>,
     pub recent: Vec<Color32>,
     pub hex: String,
     pub gpu: bool,
@@ -391,6 +392,7 @@ impl RemixState {
             zoom: 1.0,
             pan: Vec2::ZERO,
             pan_drag: false,
+            emoji_hover: None,
             recent: vec![Color32::from_rgb(230, 57, 70)],
             hex: String::new(),
             gpu: true,
@@ -1194,14 +1196,12 @@ impl RustCord {
                 }
                 let row = ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Remix").size(16.0).strong());
-                    ui.separator();
                     if ui.button("Undo").on_hover_text("Ctrl+Z").clicked() {
                         st.undo();
                     }
                     if ui.button("Redo").on_hover_text("Ctrl+Y / Ctrl+Shift+Z").clicked() {
                         st.redo();
                     }
-                    ui.separator();
                     if ui.button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
                         st.zoom = (st.zoom / 1.25).max(0.1);
                     }
@@ -1230,8 +1230,11 @@ impl RustCord {
                 st.win.bar_h = row.response.rect.height() + 14.0;
             });
             if !minimized {
-                egui::TopBottomPanel::top("remix_options").show_inside(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| options_bar(ui, &mut st));
+                egui::TopBottomPanel::top("remix_options").exact_height(34.0).show_inside(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().slider_width = 90.0;
+                        options_bar(ui, &mut st);
+                    });
                 });
                 egui::TopBottomPanel::bottom("remix_bottom").show_inside(ui, |ui| {
                     ui.horizontal_wrapped(|ui| bottom_bar(ui, &mut st, &mut action));
@@ -1455,7 +1458,11 @@ fn bottom_bar(ui: &mut egui::Ui, st: &mut RemixState, action: &mut Action) {
 }
 
 fn tools_panel(ui: &mut egui::Ui, st: &mut RemixState, t: &crate::style::Theme) {
-    egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical()
+        .drag_to_scroll(false)
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
         let gap = 8.0;
         ui.spacing_mut().item_spacing = vec2(gap, gap);
         let (cols, cell, pad) = grid_layout(ui.available_width(), gap);
@@ -1463,7 +1470,7 @@ fn tools_panel(ui: &mut egui::Ui, st: &mut RemixState, t: &crate::style::Theme) 
             ui.horizontal(|ui| {
                 ui.add_space(pad);
                 for (tool, tip) in row {
-                    let resp = tool_button(ui, *tool, st.tool == *tool, t.accent, t.text_normal, tip, cell);
+                    let resp = tool_button(ui, *tool, st.tool == *tool, t.accent, t.text_normal, tip, cell, &mut st.emoji_hover);
                     if *tool == RemixTool::Shape {
                         shape_button(ui, st, &resp);
                     }
@@ -2090,70 +2097,188 @@ fn object_grab(st: &mut RemixState, resp: &egui::Response, pointer: Option<Pos2>
     }
 }
 
-fn tool_button(ui: &mut egui::Ui, tool: RemixTool, selected: bool, accent: Color32, text: Color32, tip: &str, size: f32) -> egui::Response {
+fn tool_button(
+    ui: &mut egui::Ui,
+    tool: RemixTool,
+    selected: bool,
+    accent: Color32,
+    text: Color32,
+    tip: &str,
+    size: f32,
+    emoji_hover: &mut Option<&'static str>,
+) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let resp = resp.on_hover_text(tip);
     let p = ui.painter();
     if selected || resp.hovered() {
         p.rect_filled(rect, 6.0, if selected { accent.gamma_multiply(0.28) } else { Color32::from_gray(60) });
     }
-    if selected {
-        p.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, accent));
-    }
+    let border = if selected {
+        Stroke::new(1.2_f32, accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0_f32, Color32::from_gray(105))
+    } else {
+        Stroke::new(1.0_f32, Color32::from_gray(62))
+    };
+    p.rect_stroke(rect.shrink(0.5), 5.5, border);
     let c = if selected { accent } else { text };
     let r = Rect::from_center_size(rect.center(), vec2(20.0, 20.0));
     let s = Stroke::new(1.6_f32, c);
     let cxy = r.center();
     match tool {
         RemixTool::Move => {
+            let (h, w) = (3.2, 2.4);
             p.line_segment([Pos2::new(cxy.x, r.top()), Pos2::new(cxy.x, r.bottom())], s);
             p.line_segment([Pos2::new(r.left(), cxy.y), Pos2::new(r.right(), cxy.y)], s);
+            for (tip, dx, dy) in [
+                (Pos2::new(cxy.x, r.top()), -w, h),
+                (Pos2::new(cxy.x, r.top()), w, h),
+                (Pos2::new(cxy.x, r.bottom()), -w, -h),
+                (Pos2::new(cxy.x, r.bottom()), w, -h),
+                (Pos2::new(r.left(), cxy.y), h, -w),
+                (Pos2::new(r.left(), cxy.y), h, w),
+                (Pos2::new(r.right(), cxy.y), -h, -w),
+                (Pos2::new(r.right(), cxy.y), -h, w),
+            ] {
+                p.line_segment([tip, tip + vec2(dx, dy)], s);
+            }
         }
         RemixTool::Brush => {
-            p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(2.5_f32, c));
-            p.circle_filled(r.right_top(), 2.5, c);
+            let dir = vec2(0.707, -0.707);
+            let perp = vec2(0.707, 0.707);
+            let tip = Pos2::new(r.right() - 2.5, r.top() + 2.5);
+            let base = tip - dir * 6.5;
+            p.add(egui::Shape::convex_polygon(
+                vec![tip + perp * 1.8, base + perp * 3.2, base - perp * 3.2, tip - perp * 1.8],
+                c,
+                Stroke::NONE,
+            ));
+            p.line_segment([base - perp * 3.6, base + perp * 3.6], Stroke::new(1.6_f32, c));
+            p.line_segment([base - dir * 1.5, Pos2::new(r.left() + 2.5, r.bottom() - 2.0)], Stroke::new(2.4_f32, c));
         }
         RemixTool::Eraser => {
-            p.line_segment([r.left_bottom() + vec2(4.0, -2.0), r.right_top() + vec2(-2.0, 4.0)], Stroke::new(6.0_f32, c));
+            let along = vec2(0.707, -0.707) * 6.2;
+            let across = vec2(0.707, 0.707) * 2.8;
+            p.add(egui::Shape::convex_polygon(
+                vec![cxy + along + across, cxy + along - across, cxy - along - across, cxy - along + across],
+                Color32::TRANSPARENT,
+                s,
+            ));
+            p.line_segment([cxy + across, cxy - across], s);
         }
         RemixTool::Highlighter => {
-            p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(7.0_f32, c.gamma_multiply(0.45)));
+            let dir = vec2(0.707, -0.707);
+            let perp = vec2(0.707, 0.707);
+            p.line_segment(
+                [Pos2::new(r.left() + 1.0, r.bottom() - 2.5), Pos2::new(r.right() - 1.0, r.bottom() - 2.5)],
+                Stroke::new(3.0_f32, c.gamma_multiply(0.30)),
+            );
+            let tip = Pos2::new(r.left() + 5.0, r.bottom() - 6.0);
+            let end = tip - dir * 9.0;
+            p.line_segment([tip, end], Stroke::new(4.6_f32, c.gamma_multiply(0.65)));
+            p.line_segment([tip - perp * 3.0, tip + perp * 3.0], Stroke::new(1.6_f32, c));
+            p.line_segment([end - perp * 2.2, end + perp * 2.2], Stroke::new(1.6_f32, c));
         }
         RemixTool::Text => {
-            p.text(cxy, egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(18.0), c);
+            p.text(cxy, egui::Align2::CENTER_CENTER, "T", egui::FontId::proportional(19.0), c);
         }
         RemixTool::Crop => {
-            let k = 5.0;
-            p.add(egui::Shape::line(vec![Pos2::new(r.left(), r.top() + k), r.left_top(), Pos2::new(r.left() + k, r.top())], s));
-            p.add(egui::Shape::line(vec![Pos2::new(r.right() - k, r.bottom()), r.right_bottom(), Pos2::new(r.right(), r.bottom() - k)], s));
+            let (l, t, rr, b) = (r.left() + 2.0, r.top() + 2.0, r.right() - 2.0, r.bottom() - 2.0);
+            p.add(egui::Shape::line(
+                vec![Pos2::new(l + 4.0, t), Pos2::new(l + 4.0, b - 4.0), Pos2::new(rr, b - 4.0)],
+                s,
+            ));
+            p.add(egui::Shape::line(
+                vec![Pos2::new(l, t + 4.0), Pos2::new(rr - 4.0, t + 4.0), Pos2::new(rr - 4.0, b)],
+                s,
+            ));
         }
         RemixTool::Shape => {
-            p.rect_stroke(r.shrink(1.0), 1.0, s);
-            p.circle_stroke(r.right_bottom() + vec2(-4.0, -4.0), 4.0, s);
+            p.rect_stroke(r.shrink(1.0), 1.5, s);
+            p.rect_filled(Rect::from_center_size(Pos2::new(r.right() - 2.0, r.bottom() - 2.0), vec2(3.6, 3.6)), 0.5, c);
         }
         RemixTool::Fill => {
-            p.circle_filled(Pos2::new(cxy.x, r.bottom() - 5.0), 4.5, c);
-            p.add(egui::Shape::convex_polygon(vec![Pos2::new(cxy.x, r.top()), Pos2::new(cxy.x - 4.5, r.bottom() - 7.0), Pos2::new(cxy.x + 4.5, r.bottom() - 7.0)], c, Stroke::NONE));
+            let brim_l = Pos2::new(r.left() + 3.5, r.top() + 7.0);
+            let brim_r = Pos2::new(r.right() - 3.5, r.top() + 7.0);
+            let bot_l = Pos2::new(r.left() + 6.0, r.bottom() - 3.0);
+            let bot_r = Pos2::new(r.right() - 6.0, r.bottom() - 3.0);
+            p.add(egui::Shape::convex_polygon(
+                vec![brim_l + vec2(0.0, 2.0), brim_r + vec2(0.0, 2.0), bot_r, bot_l],
+                c.gamma_multiply(0.22),
+                Stroke::NONE,
+            ));
+            p.add(egui::Shape::line(vec![brim_l, bot_l, bot_r, brim_r], s));
+            p.add(egui::Shape::line(
+                vec![brim_l, Pos2::new(cxy.x, r.top() + 1.0), brim_r],
+                Stroke::new(1.4_f32, c),
+            ));
+            p.circle_filled(Pos2::new(r.right() - 2.5, r.bottom() - 3.0), 1.9, c);
         }
         RemixTool::Dropper => {
-            p.line_segment([r.left_bottom(), r.right_top()], Stroke::new(2.0_f32, c));
-            p.circle_stroke(r.right_top(), 3.0, s);
-            p.circle_filled(r.left_bottom(), 1.5, c);
+            let tip = Pos2::new(r.left() + 2.0, r.bottom() - 2.0);
+            let top = Pos2::new(r.right() - 4.0, r.top() + 4.0);
+            p.line_segment([tip, top], Stroke::new(2.2_f32, c));
+            p.circle_filled(top, 2.7, c);
+            let d = (top - tip).normalized();
+            let n = vec2(-d.y, d.x);
+            let mid = tip + d * 7.0;
+            p.line_segment([mid - n * 2.0, mid + n * 2.0], Stroke::new(1.4_f32, c));
+            p.line_segment([tip, tip + d * 2.2], Stroke::new(3.4_f32, c));
         }
         RemixTool::Emoji => {
-            p.circle_stroke(cxy, 8.0, s);
-            p.circle_filled(Pos2::new(cxy.x - 3.0, cxy.y - 2.0), 1.2, c);
-            p.circle_filled(Pos2::new(cxy.x + 3.0, cxy.y - 2.0), 1.2, c);
-            p.add(egui::Shape::line(vec![Pos2::new(cxy.x - 4.0, cxy.y + 3.0), Pos2::new(cxy.x, cxy.y + 5.0), Pos2::new(cxy.x + 4.0, cxy.y + 3.0)], s));
+            if resp.hovered() {
+                if emoji_hover.is_none() {
+                    *emoji_hover = Some(random_emoji((ui.input(|i| i.time) * 1000.0) as u64));
+                }
+                if let Some(emoji) = *emoji_hover {
+                    let box_size = (size * 0.66).clamp(16.0, 24.0);
+                    let at = Rect::from_center_size(cxy, vec2(box_size, box_size));
+                    egui::Image::new(crate::emoji::twemoji_url(emoji)).fit_to_exact_size(at.size()).paint_at(ui, at);
+                }
+            } else {
+                *emoji_hover = None;
+                p.circle_stroke(cxy, 8.0, s);
+                p.circle_filled(cxy + vec2(-3.0, -2.0), 1.3, c);
+                p.circle_filled(cxy + vec2(3.0, -2.0), 1.3, c);
+                p.add(egui::Shape::line(
+                    vec![cxy + vec2(-4.0, 2.5), cxy + vec2(0.0, 5.0), cxy + vec2(4.0, 2.5)],
+                    s,
+                ));
+            }
         }
         RemixTool::Sticker => {
             let r = r.shrink(1.0);
             p.rect_stroke(r, 3.0, s);
-            p.add(egui::Shape::line(vec![Pos2::new(r.right() - 6.0, r.bottom()), Pos2::new(r.right(), r.bottom() - 6.0)], s));
+            p.add(egui::Shape::line(
+                vec![
+                    Pos2::new(r.right() - 7.0, r.bottom()),
+                    Pos2::new(r.right(), r.bottom() - 7.0),
+                    Pos2::new(r.right() - 7.0, r.bottom() - 7.0),
+                    Pos2::new(r.right() - 7.0, r.bottom()),
+                ],
+                s,
+            ));
         }
     }
     resp
 }
+
+/// A hover emoji, picked from the same lists as the emoji picker.
+fn random_emoji(seed: u64) -> &'static str {
+    let total: usize = crate::emoji_data::CATEGORIES.iter().map(|(_, list)| list.len()).sum();
+    if total == 0 {
+        return "🙂";
+    }
+    let mut pick = seed as usize % total;
+    for (_, list) in crate::emoji_data::CATEGORIES {
+        if pick < list.len() {
+            return list[pick].0;
+        }
+        pick -= list.len();
+    }
+    "🙂"
+}
+
 
 fn swatch(ui: &mut egui::Ui, color: Color32, selected: bool, size: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
@@ -2710,6 +2835,14 @@ mod tests {
         assert!((pad - 8.0).abs() < 0.01);
         let grid = cols as f32 * cell + (cols - 1) as f32 * 8.0;
         assert!((88.0 - grid - 2.0 * pad).abs() < 0.01);
+    }
+
+    #[test]
+    fn hover_emoji_is_a_real_picker_emoji() {
+        let emoji = random_emoji(42);
+        assert!(!emoji.is_empty());
+        assert!(crate::emoji_data::CATEGORIES.iter().any(|(_, list)| list.iter().any(|(e, _)| *e == emoji)));
+        assert_eq!(random_emoji(42), emoji, "the same hover keeps one emoji");
     }
 
     #[test]
