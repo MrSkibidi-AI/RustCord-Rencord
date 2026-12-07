@@ -3619,7 +3619,7 @@ impl RustCord {
                     // it behind settings/profiles and when scrolled out.
                     let r = frame.response.rect;
                     let button = Rect::from_min_size(pos2(r.right() - 26.0, r.top() + 5.0), vec2(20.0, 20.0));
-                    let overlay = self.settings_open || self.shortcuts_open || self.server_settings_is_open() || self.full_profile.is_some();
+                    let overlay = self.settings_open || self.shortcuts_open || self.server_settings_is_open() || self.full_profile.is_some() || self.remix.is_some();
                     let copied_id = egui::Id::new(("code_copied", m.id, block_index));
                     let copied = ui.data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
                     let mut copy_clicked = false;
