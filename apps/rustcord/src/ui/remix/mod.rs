@@ -253,6 +253,10 @@ pub struct RemixState {
     comp_dirty: bool,
     shape_menu: Option<Pos2>,
     shape_press: Option<f64>,
+    layer_rows: Vec<(usize, Rect)>,
+    layer_press: Option<(usize, f64)>,
+    layer_drag: Option<usize>,
+    layer_drop: Option<usize>,
     pub win: WinState,
     first_frame: bool,
 }
@@ -365,6 +369,10 @@ impl RemixState {
             comp_dirty: true,
             shape_menu: None,
             shape_press: None,
+            layer_rows: Vec::new(),
+            layer_press: None,
+            layer_drag: None,
+            layer_drop: None,
             win: WinState::new(),
             first_frame: true,
         }
@@ -670,6 +678,20 @@ impl RemixState {
         self.active = below;
         self.mark_all();
         self.update_status("Merged down.");
+    }
+
+    /// Moves a layer to another row's position, keeping the active layer selected.
+    fn move_layer(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.layers.len() || to >= self.layers.len() {
+            return;
+        }
+        self.push_undo();
+        let active_id = self.layers[self.active].id;
+        let layer = self.layers.remove(from);
+        self.layers.insert(to, layer);
+        self.active = self.layers.iter().position(|l| l.id == active_id).unwrap_or(0);
+        self.mark_all();
+        self.update_status("Layer moved.");
     }
 
     fn move_active(&mut self, up: bool) {
@@ -1039,7 +1061,7 @@ impl RustCord {
                 st.apply_crop();
             }
             if delete {
-                st.remove_layer_selected();
+                st.delete_layer_key();
             }
             if esc {
                 self.remix = None;
@@ -1189,10 +1211,10 @@ impl RustCord {
 }
 
 impl RemixState {
-    fn remove_layer_selected(&mut self) {
-        if let Some(idx) = self.selected_index() {
-            self.remove_layer(idx);
-        }
+    /// Delete key: the selected object's layer, or the active layer when none is selected.
+    fn delete_layer_key(&mut self) {
+        let idx = self.selected_index().unwrap_or(self.active);
+        self.remove_layer(idx);
     }
 }
 
@@ -1340,7 +1362,7 @@ fn bottom_bar(ui: &mut egui::Ui, st: &mut RemixState, action: &mut Action) {
 }
 
 fn tools_panel(ui: &mut egui::Ui, st: &mut RemixState, t: &crate::style::Theme) {
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
         for pair in TOOLS.chunks(2) {
             ui.horizontal(|ui| {
                 for (tool, tip) in pair {
@@ -1466,7 +1488,7 @@ fn shape_menu(ctx: &egui::Context, st: &mut RemixState) {
 }
 
 fn right_panel(ui: &mut egui::Ui, st: &mut RemixState, stickers: &[(discord::model::Id, u8, String)]) {
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+    egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
         let selected_text = st.selected_index().filter(|&i| matches!(st.layers[i].kind, Kind::Text { .. }));
         if let Some(i) = selected_text {
             let mut text = match &st.layers[i].kind {
@@ -1488,7 +1510,7 @@ fn right_panel(ui: &mut egui::Ui, st: &mut RemixState, stickers: &[(discord::mod
         }
         if st.tool == RemixTool::Emoji {
             ui.label(egui::RichText::new("Discord emoji").size(12.0).color(Color32::GRAY));
-            egui::ScrollArea::vertical().id_salt("remix_emoji").max_height(220.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("remix_emoji").max_height(220.0).show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (_, emojis) in crate::emoji_data::CATEGORIES.iter() {
                         for (emoji, _) in emojis.iter().take(40) {
@@ -1504,7 +1526,7 @@ fn right_panel(ui: &mut egui::Ui, st: &mut RemixState, stickers: &[(discord::mod
         }
         if st.tool == RemixTool::Sticker {
             ui.label(egui::RichText::new("Server stickers").size(12.0).color(Color32::GRAY));
-            egui::ScrollArea::vertical().id_salt("remix_stickers").max_height(220.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("remix_stickers").max_height(220.0).show(ui, |ui| {
                 for (id, format, name) in stickers {
                     if *format == 3 {
                         continue;
@@ -1518,32 +1540,38 @@ fn right_panel(ui: &mut egui::Ui, st: &mut RemixState, stickers: &[(discord::mod
             });
             ui.separator();
         }
-        ui.label(egui::RichText::new("Layers").size(12.0).color(Color32::GRAY));
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button("Add").on_hover_text("Add a transparent layer above").clicked() {
-                st.add_layer();
-            }
-            if ui.small_button("Up").on_hover_text("Move up").clicked() {
-                st.move_active(true);
-            }
-            if ui.small_button("Down").on_hover_text("Move down").clicked() {
-                st.move_active(false);
-            }
-            if ui.small_button("Merge").on_hover_text("Merge this layer down into the pixel layer below").clicked() {
-                st.merge_down();
-            }
-            if ui.small_button("Del").on_hover_text("Delete this layer").clicked() {
-                let active = st.active;
-                st.remove_layer(active);
-            }
-        });
-        for i in (0..st.layers.len()).rev() {
-            layer_row(ui, st, i);
-        }
+        layers_list(ui, st);
     });
 }
 
+/// The layers list: visible rows, per-row delete, and hold-0.5s drag to reorder.
+fn layers_list(ui: &mut egui::Ui, st: &mut RemixState) {
+    st.layer_rows.clear();
+    ui.label(egui::RichText::new("Layers").size(12.0).color(Color32::GRAY));
+    ui.horizontal_wrapped(|ui| {
+        if ui.small_button("Add").on_hover_text("Add a transparent layer above").clicked() {
+            st.add_layer();
+        }
+        if ui.small_button("Up").on_hover_text("Move up").clicked() {
+            st.move_active(true);
+        }
+        if ui.small_button("Down").on_hover_text("Move down").clicked() {
+            st.move_active(false);
+        }
+        if ui.small_button("Merge").on_hover_text("Merge this layer down into the pixel layer below").clicked() {
+            st.merge_down();
+        }
+    });
+    for i in (0..st.layers.len()).rev() {
+        layer_row(ui, st, i);
+    }
+    settle_layer_drag(ui, st);
+}
+
 fn layer_row(ui: &mut egui::Ui, st: &mut RemixState, i: usize) {
+    if i >= st.layers.len() {
+        return;
+    }
     let image = thumb_image(&st.layers[i]);
     let size = image.size;
     let layer = &mut st.layers[i];
@@ -1557,12 +1585,12 @@ fn layer_row(ui: &mut egui::Ui, st: &mut RemixState, i: usize) {
     let icon = layer.icon();
     let label = layer.label();
     let Some(thumb_id) = thumb_id else { return };
-    ui.horizontal(|ui| {
+    let row = ui.horizontal(|ui| {
         let mut shown = visible;
         if ui.add(egui::Checkbox::without_text(&mut shown)).on_hover_text("Visible").changed() {
             st.set_visible(i, shown);
         }
-        let (thumb_rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+        let (thumb_rect, thumb_resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click_and_drag());
         let p = ui.painter();
         p.rect_filled(thumb_rect, 3.0, Color32::from_gray(235));
         let tr = Rect::from_center_size(thumb_rect.center(), vec2(size[0] as f32, size[1] as f32));
@@ -1570,10 +1598,81 @@ fn layer_row(ui: &mut egui::Ui, st: &mut RemixState, i: usize) {
         p.rect_stroke(thumb_rect, 3.0, Stroke::new(1.0_f32, Color32::from_gray(90)));
         let (icon_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
         paint_icon(ui.painter(), icon_rect, icon);
-        if ui.selectable_label(st.active == i, label).clicked() {
+        let width = (ui.available_width() - 30.0).max(20.0);
+        let label_resp = layer_label(ui, &label, st.active == i, width);
+        if label_resp.clicked() {
             st.select_layer(i);
         }
+        let delete = ui.small_button("x").on_hover_text("Delete this layer").clicked();
+        // A press here starts the 0.5s hold that turns into a reorder drag.
+        let held = thumb_resp.is_pointer_button_down_on() || label_resp.is_pointer_button_down_on();
+        (held, delete)
     });
+    let (held, delete) = row.inner;
+    if delete {
+        // Removed rows shift the indices of the ones already drawn; next frame rebuilds the list.
+        st.layer_rows.clear();
+        st.remove_layer(i);
+        return;
+    }
+    if held && st.layer_press.is_none() && !ui.ctx().input(|i| i.pointer.any_released()) {
+        let now = ui.input(|i| i.time);
+        st.layer_press = Some((st.layers[i].id, now));
+    }
+    st.layer_rows.push((i, row.response.rect));
+}
+
+fn layer_label(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    let fill = if selected {
+        Some(ui.visuals().selection.bg_fill)
+    } else if resp.hovered() {
+        Some(Color32::from_gray(58))
+    } else {
+        None
+    };
+    let p = ui.painter();
+    if let Some(fill) = fill {
+        p.rect_filled(rect, 3.0, fill);
+    }
+    p.text(rect.left_center() + vec2(4.0, 0.0), egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(13.0), ui.visuals().text_color());
+    resp
+}
+
+fn settle_layer_drag(ui: &egui::Ui, st: &mut RemixState) {
+    let (now, pointer, down) = ui.input(|i| (i.time, i.pointer.interact_pos(), i.pointer.primary_down()));
+    if let Some((id, start)) = st.layer_press {
+        if st.layer_drag.is_none() && down && now - start > 0.5 {
+            st.layer_drag = Some(id);
+        }
+    }
+    if let Some(id) = st.layer_drag {
+        st.layer_drop = pointer.and_then(|p| st.layer_rows.iter().find(|(_, r)| r.contains(p)).map(|(i, _)| *i));
+        let painter = ui.painter();
+        if let Some((_, r)) = st.layer_rows.iter().find(|(i, _)| Some(*i) == st.layer_drop) {
+            painter.rect_stroke(*r, 3.0, Stroke::new(1.5_f32, ui.visuals().selection.bg_fill));
+        }
+        if let (Some(p), Some(idx)) = (pointer, st.layer_index(id)) {
+            painter.text(
+                p + vec2(12.0, 12.0),
+                egui::Align2::LEFT_TOP,
+                st.layers[idx].label(),
+                egui::FontId::proportional(13.0),
+                Color32::WHITE,
+            );
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if !down {
+            if let (Some(from), Some(to)) = (st.layer_index(id), st.layer_drop) {
+                st.move_layer(from, to);
+            }
+        }
+    }
+    if !down {
+        st.layer_press = None;
+        st.layer_drag = None;
+        st.layer_drop = None;
+    }
 }
 
 fn paint_icon(p: &egui::Painter, r: Rect, icon: LayerIcon) {
@@ -2167,7 +2266,7 @@ mod tests {
         let idx = st.selected_index().expect("text selected");
         st.set_rect(idx, Rect::from_min_size(Pos2::new(5.0, 5.0), vec2(40.0, 30.0)));
         assert_eq!(st.layers[idx].raster.dimensions(), (40, 30));
-        st.remove_layer_selected();
+        st.delete_layer_key();
         assert_eq!(st.layers.len(), 1);
         st.undo();
         assert_eq!(st.layers.len(), 2);
@@ -2215,6 +2314,104 @@ mod tests {
         let grab = Grab { id: 0, edges: [true, false, false, false], start, pointer: Pos2::ZERO, pushed: false };
         let r = resized(start, &grab, vec2(100.0, 0.0));
         assert!(r.width() >= MIN_OBJECT);
+    }
+
+    #[test]
+    fn delete_key_removes_the_active_layer_and_keeps_one() {
+        let mut st = state();
+        st.add_layer();
+        assert_eq!(st.layers.len(), 2);
+        st.delete_layer_key();
+        assert_eq!(st.layers.len(), 1);
+        st.delete_layer_key();
+        assert_eq!(st.layers.len(), 1, "the last layer cannot be deleted");
+    }
+
+    #[test]
+    fn move_layer_reorders_and_undoes() {
+        let mut st = state();
+        st.add_layer();
+        st.add_layer();
+        st.active = 1;
+        st.move_layer(0, 2);
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![1, 2, 0]);
+        assert_eq!(st.layers[st.active].id, 1, "the active layer is kept");
+        st.undo();
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![0, 1, 2]);
+    }
+
+    fn run_frame(ctx: &egui::Context, st: &mut RemixState, time: f64, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(260.0, 420.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                egui::ScrollArea::vertical().drag_to_scroll(false).show(ui, |ui| layers_list(ui, st));
+            });
+        });
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() }
+    }
+
+    #[test]
+    fn holding_a_layer_then_dropping_it_reorders() {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        st.add_layer();
+        st.add_layer(); // bottom to top: 0, 1, 2
+        run_frame(&ctx, &mut st, 1.0, vec![]);
+        let bottom = st.layer_rows.iter().find(|(i, _)| *i == 0).expect("row 0").1;
+        let top = st.layer_rows.iter().find(|(i, _)| *i == 2).expect("row 2").1;
+        let from = Pos2::new(bottom.left() + 120.0, bottom.center().y);
+        let to = Pos2::new(top.left() + 120.0, top.center().y);
+        run_frame(&ctx, &mut st, 1.1, vec![egui::Event::PointerMoved(from), button(from, true)]);
+        assert!(st.layer_press.is_some(), "a press on the row arms the hold");
+        run_frame(&ctx, &mut st, 1.3, vec![]);
+        assert!(st.layer_drag.is_none(), "0.2s is not a hold");
+        run_frame(&ctx, &mut st, 1.7, vec![]);
+        assert!(st.layer_drag.is_some(), "0.6s is a hold");
+        run_frame(&ctx, &mut st, 1.8, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(st.layer_drop, Some(2));
+        run_frame(&ctx, &mut st, 1.9, vec![button(to, false)]);
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![1, 2, 0]);
+        assert!(st.layer_drag.is_none() && st.layer_press.is_none());
+    }
+
+    #[test]
+    fn a_quick_click_does_not_reorder() {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        st.add_layer();
+        run_frame(&ctx, &mut st, 1.0, vec![]);
+        let bottom = st.layer_rows.iter().find(|(i, _)| *i == 0).expect("row 0").1;
+        let to = Pos2::new(bottom.left() + 120.0, bottom.center().y);
+        run_frame(&ctx, &mut st, 1.1, vec![egui::Event::PointerMoved(to), button(to, true)]);
+        run_frame(&ctx, &mut st, 1.2, vec![button(to, false)]);
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![0, 1]);
+        assert!(st.layer_drag.is_none());
+    }
+
+    #[test]
+    fn clicking_a_rows_delete_button_removes_that_layer() {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        st.add_layer();
+        run_frame(&ctx, &mut st, 1.0, vec![]);
+        let bottom = st.layer_rows.iter().find(|(i, _)| *i == 0).expect("row 0").1;
+        let x = Pos2::new(bottom.right() - 8.0, bottom.center().y);
+        run_frame(&ctx, &mut st, 1.1, vec![egui::Event::PointerMoved(x), button(x, true)]);
+        run_frame(&ctx, &mut st, 1.2, vec![button(x, false)]);
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![1], "the bottom row's x removes layer 0");
     }
 
     #[test]
