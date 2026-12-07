@@ -87,11 +87,25 @@ pub struct RemixState {
     pub pan: Vec2,
     pub recent: Vec<Color32>,
     pub hex: String,
+    pub fill_tolerance: u8,
+    stroke_seen: Vec<bool>,
     next_id: usize,
 }
 
 const SCALES: [(&str, f32); 6] = [("Original", 1.0), ("-25%", 0.75), ("-33%", 0.67), ("-50%", 0.5), ("+50%", 1.5), ("+100%", 2.0)];
-const FORMATS: [(&str, &str); 4] = [("PNG", "png"), ("JPEG", "jpg"), ("WebP", "webp"), ("GIF", "gif")];
+const FORMATS: [(&str, &str); 4] = [("PNG", "png"), ("JPEG", "jpg"), ("WebP (lossless)", "webp"), ("GIF", "gif")];
+const TOOLS: [(RemixTool, &str); 10] = [
+    (RemixTool::Brush, "Brush (B): paint with the selected colour"),
+    (RemixTool::Eraser, "Eraser (E): make pixels transparent"),
+    (RemixTool::Highlighter, "Highlighter (H): translucent brush"),
+    (RemixTool::Text, "Text (T): add and move text objects"),
+    (RemixTool::Crop, "Crop (C): drag an area, then Enter or Apply"),
+    (RemixTool::Rect, "Rectangle (U): drag a filled rectangle"),
+    (RemixTool::Fill, "Fill (G): flood fill similar pixels"),
+    (RemixTool::Dropper, "Eyedropper (I): pick a colour from the image"),
+    (RemixTool::Emoji, "Emoji: Discord emoji"),
+    (RemixTool::Sticker, "Sticker: server stickers"),
+];
 const PALETTE: [Color32; 20] = [
     Color32::from_rgb(0, 0, 0),
     Color32::from_rgb(77, 77, 77),
@@ -112,7 +126,7 @@ const PALETTE: [Color32; 20] = [
     Color32::from_rgb(178, 223, 255),
     Color32::from_rgb(204, 204, 255),
     Color32::from_rgb(255, 204, 238),
-    Color32::from_rgb(0, 0, 0),
+    Color32::from_rgb(88, 101, 242),
 ];
 
 impl RemixState {
@@ -154,6 +168,8 @@ impl RemixState {
             pan: Vec2::ZERO,
             recent: vec![Color32::from_rgb(230, 57, 70)],
             hex: String::new(),
+            fill_tolerance: 32,
+            stroke_seen: Vec::new(),
             next_id: 0,
         }
     }
@@ -213,16 +229,15 @@ impl RemixState {
     }
 
     fn composed(&self) -> RgbaImage {
-        let mut image = if self.layers.len() == 1 {
+        let mut image = if self.layers.len() == 1 && self.layers[0].visible {
             self.layer().clone()
         } else {
             let mut out = RgbaImage::new(self.layer().width(), self.layer().height());
-            for layer in &self.layers {
-                if !layer.visible {
-                    continue;
-                }
+            for layer in self.layers.iter().filter(|l| l.visible) {
                 for (x, y, p) in layer.image.enumerate_pixels() {
-                    blend(out.get_pixel_mut(x, y), p.0, 255);
+                    if p[3] > 0 {
+                        blend(out.get_pixel_mut(x, y), p.0, 255);
+                    }
                 }
             }
             out
@@ -282,6 +297,12 @@ impl RemixState {
                 if dx * dx + dy * dy > r * r {
                     continue;
                 }
+                // Each pixel takes the stroke once, so opacity does not build up along it.
+                let i = yy as usize * w as usize + xx as usize;
+                if self.stroke_seen[i] {
+                    continue;
+                }
+                self.stroke_seen[i] = true;
                 if erase {
                     self.layer_mut().put_pixel(xx as u32, yy as u32, Rgba([0, 0, 0, 0]));
                 } else {
@@ -292,7 +313,12 @@ impl RemixState {
         }
     }
 
+    /// Paints from `from` to `to`. `stroke_seen` persists across frames of one drag.
     fn stroke(&mut self, from: Pos2, to: Pos2, erase: bool, alpha: u8) {
+        let (w, h) = self.layer().dimensions();
+        if self.stroke_seen.len() != (w * h) as usize {
+            self.stroke_seen = vec![false; (w * h) as usize];
+        }
         let dist = (to - from).length();
         let step = (self.brush * 0.35).max(1.0);
         let n = (dist / step).ceil().max(1.0) as usize;
@@ -301,10 +327,6 @@ impl RemixState {
             let p = from + (to - from) * t;
             self.dot(p.x, p.y, self.brush * 0.5, erase, alpha);
         }
-    }
-
-    fn line(&mut self, from: Pos2, to: Pos2, erase: bool, alpha: u8) {
-        self.stroke(from, to, erase, alpha);
     }
 
     fn stamp_at(&mut self, x: f32, y: f32) {
@@ -368,31 +390,41 @@ impl RemixState {
         self.update_status("Reset to the original.");
     }
 
-    fn fill(&mut self, start: Pos2) {
+    /// Flood-fills the contiguous area whose pixels are within `tolerance` of the clicked one.
+    fn fill(&mut self, start: Pos2, tolerance: u8, alpha: u8) {
         let (w, h) = self.layer().dimensions();
-        let (sx, sy) = (start.x as i32, start.y as i32);
-        if sx < 0 || sy < 0 || sx >= w as i32 || sy >= h as i32 {
+        if start.x < 0.0 || start.y < 0.0 || start.x >= w as f32 || start.y >= h as f32 {
             return;
         }
-        let target = *self.layer().get_pixel(sx as u32, sy as u32);
+        let (sx, sy) = (start.x as u32, start.y as u32);
+        let target = *self.layer().get_pixel(sx, sy);
         let color = self.color.to_array();
+        let near = |p: &Rgba<u8>| (0..4).all(|i| (p[i] as i32 - target[i] as i32).abs() <= tolerance as i32);
         self.push_undo();
+        let mut seen = vec![false; (w * h) as usize];
+        seen[(sy * w + sx) as usize] = true;
         let mut stack = vec![(sx, sy)];
-        let mut seen = std::collections::HashSet::new();
         while let Some((x, y)) = stack.pop() {
-            if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || !seen.insert((x, y)) {
-                continue;
-            }
-            let p = *self.layer().get_pixel(x as u32, y as u32);
-            if p != target {
-                continue;
-            }
-            *self.layer_mut().get_pixel_mut(x as u32, y as u32) = Rgba(color);
-            for (nx, ny) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                stack.push((nx, ny));
+            blend(self.layer_mut().get_pixel_mut(x, y), color, alpha);
+            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                if nx >= w || ny >= h {
+                    continue;
+                }
+                let i = (ny * w + nx) as usize;
+                if !seen[i] && near(self.layer().get_pixel(nx, ny)) {
+                    seen[i] = true;
+                    stack.push((nx, ny));
+                }
             }
         }
         self.update_status("Filled.");
+    }
+
+    fn use_color(&mut self, color: Color32) {
+        self.color = color;
+        self.recent.retain(|c| *c != color);
+        self.recent.insert(0, color);
+        self.recent.truncate(8);
     }
 
     fn add_text(&mut self, at: Pos2) {
@@ -525,7 +557,7 @@ fn draw_text(img: &mut RgbaImage, text: &str, font: &ab_glyph::FontArc, size: f3
     let scale = PxScale::from(size.max(4.0));
     let rgba = color.to_array();
     let scaled = font.as_scaled(scale);
-    let (mut pen_x, mut pen_y) = (x, y);
+    let (mut pen_x, mut pen_y) = (x, y + scaled.ascent());
     for ch in text.chars() {
         if ch == '\n' {
             pen_x = x;
@@ -689,8 +721,22 @@ impl RustCord {
         let t = self.theme.clone();
         let mut action = Action::None;
         if !ctx.wants_keyboard_input() {
-            let (undo, redo, esc, zoom_in, zoom_out, fit) = ctx.input(|i| {
+            let (undo, redo, esc, zoom_in, zoom_out, fit, apply, delete, tool) = ctx.input(|i| {
                 let ctrl = i.modifiers.ctrl;
+                let plain = !i.modifiers.any();
+                let tool = [
+                    (egui::Key::B, RemixTool::Brush),
+                    (egui::Key::E, RemixTool::Eraser),
+                    (egui::Key::H, RemixTool::Highlighter),
+                    (egui::Key::T, RemixTool::Text),
+                    (egui::Key::C, RemixTool::Crop),
+                    (egui::Key::U, RemixTool::Rect),
+                    (egui::Key::G, RemixTool::Fill),
+                    (egui::Key::I, RemixTool::Dropper),
+                ]
+                .into_iter()
+                .find(|(key, _)| plain && i.key_pressed(*key))
+                .map(|(_, tool)| tool);
                 (
                     ctrl && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                     ctrl && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
@@ -698,6 +744,9 @@ impl RustCord {
                     ctrl && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals)),
                     ctrl && i.key_pressed(egui::Key::Minus),
                     ctrl && i.key_pressed(egui::Key::Num0),
+                    plain && i.key_pressed(egui::Key::Enter),
+                    plain && i.key_pressed(egui::Key::Delete),
+                    tool,
                 )
             });
             if undo {
@@ -718,65 +767,130 @@ impl RustCord {
                 st.zoom = 1.0;
                 st.pan = Vec2::ZERO;
             }
+            if let Some(tool) = tool {
+                st.tool = tool;
+            }
+            if apply && st.tool == RemixTool::Crop && st.crop_rect().is_some() {
+                st.apply_crop();
+                st.update(ctx);
+            }
+            if delete && st.tool == RemixTool::Text {
+                st.delete_active();
+                st.update(ctx);
+            }
             if esc {
                 self.remix = None;
                 return;
             }
         }
         let screen = ctx.screen_rect();
-        let default_size = vec2((screen.width() - 40.0).min(1100.0).max(480.0), (screen.height() - 40.0).min(760.0).max(420.0));
+        let default_size = vec2((screen.width() * 0.7).clamp(560.0, 1000.0), (screen.height() * 0.75).clamp(460.0, 680.0));
         egui::Window::new("Remix")
             .id(egui::Id::new("remix_editor"))
             .collapsible(false)
             .resizable(true)
             .default_size(default_size)
-            .min_width(480.0)
-            .min_height(420.0)
+            .min_width(520.0)
+            .min_height(440.0)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Remix").size(18.0).strong());
-                    ui.add_space(8.0);
-                    if ui.button("Undo").on_hover_text("Ctrl+Z").clicked() {
-                        st.undo();
-                        st.update(ctx);
-                    }
-                    if ui.button("Redo").on_hover_text("Ctrl+Y / Ctrl+Shift+Z").clicked() {
-                        st.redo();
-                        st.update(ctx);
-                    }
-                    ui.separator();
-                    if ui.button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
-                        st.zoom = (st.zoom / 1.25).max(0.1);
-                    }
-                    ui.label(egui::RichText::new(format!("{:.0}%", st.zoom * 100.0)));
-                    if ui.button("+").on_hover_text("Zoom in (Ctrl++)").clicked() {
-                        st.zoom = (st.zoom * 1.25).min(12.0);
-                    }
-                    if ui.button("Fit").on_hover_text("Reset zoom/pan (Ctrl+0)").clicked() {
-                        st.zoom = 1.0;
-                        st.pan = Vec2::ZERO;
-                    }
-                    egui::ComboBox::from_id_salt("remix_format").selected_text(FORMATS[st.format].0).show_ui(ui, |ui| {
-                        for (i, (label, _)) in FORMATS.iter().enumerate() {
-                            ui.selectable_value(&mut st.format, i, *label);
+                egui::TopBottomPanel::top("remix_top").show_inside(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Remix").size(16.0).strong());
+                        ui.separator();
+                        if ui.button("Undo").on_hover_text("Ctrl+Z").clicked() {
+                            st.undo();
+                            st.update(ctx);
+                        }
+                        if ui.button("Redo").on_hover_text("Ctrl+Y / Ctrl+Shift+Z").clicked() {
+                            st.redo();
+                            st.update(ctx);
+                        }
+                        ui.separator();
+                        if ui.button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
+                            st.zoom = (st.zoom / 1.25).max(0.1);
+                        }
+                        ui.label(format!("{:.0}%", st.zoom * 100.0));
+                        if ui.button("+").on_hover_text("Zoom in (Ctrl++)").clicked() {
+                            st.zoom = (st.zoom * 1.25).min(12.0);
+                        }
+                        if ui.button("Fit").on_hover_text("Reset zoom and pan (Ctrl+0)").clicked() {
+                            st.zoom = 1.0;
+                            st.pan = Vec2::ZERO;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("X").on_hover_text("Close (discard edits)").clicked() {
+                                action = Action::Close;
+                            }
+                        });
+                    });
+                });
+                egui::TopBottomPanel::top("remix_options").show_inside(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| match st.tool {
+                        RemixTool::Brush | RemixTool::Eraser | RemixTool::Highlighter => {
+                            ui.add(egui::Slider::new(&mut st.brush, 1.0..=80.0).text("Size"));
+                            ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("Opacity"));
+                        }
+                        RemixTool::Rect => {
+                            ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("Opacity"));
+                        }
+                        RemixTool::Fill => {
+                            ui.add(egui::Slider::new(&mut st.fill_tolerance, 0..=128).text("Tolerance"));
+                            ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("Opacity"));
+                        }
+                        RemixTool::Text => {
+                            ui.add(egui::Slider::new(&mut st.text_size, 8.0..=200.0).text("Text size"));
+                            ui.checkbox(&mut st.mono, "Code font");
+                            if st.active.is_some() && ui.button("Delete text").on_hover_text("Delete key").clicked() {
+                                st.delete_active();
+                                st.update(ctx);
+                            }
+                        }
+                        RemixTool::Crop => {
+                            let ready = st.crop_rect().is_some();
+                            if ui.add_enabled(ready, egui::Button::new("Apply crop")).on_hover_text("Enter").clicked() {
+                                st.apply_crop();
+                                st.update(ctx);
+                            }
+                            if ui.add_enabled(st.crop_a.is_some(), egui::Button::new("Cancel crop")).clicked() {
+                                st.crop_a = None;
+                                st.crop_b = None;
+                            }
+                            if ui.button("Reset image").on_hover_text("Restore the original and remove all edits").clicked() {
+                                st.reset_crop();
+                                st.update(ctx);
+                            }
+                            ui.label(egui::RichText::new("Drag on the image to select an area.").color(Color32::GRAY));
+                        }
+                        RemixTool::Dropper => {
+                            ui.label(egui::RichText::new("Click the image to pick its colour.").color(Color32::GRAY));
+                        }
+                        RemixTool::Emoji | RemixTool::Sticker => {
+                            ui.label(egui::RichText::new("Pick one on the right, then click the image to place it.").color(Color32::GRAY));
                         }
                     });
-                    egui::ComboBox::from_id_salt("remix_scale").selected_text(SCALES[st.scale].0).show_ui(ui, |ui| {
-                        for (i, (label, _)) in SCALES.iter().enumerate() {
-                            ui.selectable_value(&mut st.scale, i, *label);
-                        }
-                    });
-                    if st.format == 1 {
-                        ui.add(egui::Slider::new(&mut st.quality, 75..=100).text("Quality"));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("X").on_hover_text("Close (discard edits)").clicked() {
-                            action = Action::Close;
+                });
+                egui::TopBottomPanel::bottom("remix_bottom").show_inside(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(format!("{}×{}", st.layer().width(), st.layer().height())).color(Color32::GRAY));
+                        ui.label(egui::RichText::new(&st.status).size(11.0).color(Color32::GRAY));
+                        ui.separator();
+                        egui::ComboBox::from_id_salt("remix_format").selected_text(FORMATS[st.format].0).show_ui(ui, |ui| {
+                            for (i, (label, _)) in FORMATS.iter().enumerate() {
+                                ui.selectable_value(&mut st.format, i, *label);
+                            }
+                        });
+                        egui::ComboBox::from_id_salt("remix_scale").selected_text(SCALES[st.scale].0).show_ui(ui, |ui| {
+                            for (i, (label, _)) in SCALES.iter().enumerate() {
+                                ui.selectable_value(&mut st.scale, i, *label);
+                            }
+                        });
+                        if st.format == 1 {
+                            ui.add(egui::Slider::new(&mut st.quality, 75..=100).text("Quality"));
                         }
                         if ui.button("Copy").on_hover_text("Copy to clipboard").clicked() {
                             action = Action::Copy;
                         }
-                        if ui.button("Attach").on_hover_text("Attach and copy").clicked() {
+                        if ui.button("Attach").on_hover_text("Attach to the message and copy").clicked() {
                             action = Action::Attach;
                         }
                         if ui.button("Save").on_hover_text("Save to Pictures and copy").clicked() {
@@ -784,275 +898,106 @@ impl RustCord {
                         }
                     });
                 });
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&st.status).size(11.0).color(Color32::GRAY));
-                });
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(44.0);
-                            for (tool, tip) in [
-                                (RemixTool::Brush, "Brush: paint with the selected colour"),
-                                (RemixTool::Eraser, "Eraser: make pixels transparent"),
-                                (RemixTool::Highlighter, "Highlighter: translucent brush"),
-                                (RemixTool::Text, "Text: add and move text objects"),
-                                (RemixTool::Crop, "Crop: drag a rectangle, then Apply"),
-                                (RemixTool::Rect, "Rectangle: drag a filled rectangle"),
-                                (RemixTool::Fill, "Fill: flood fill the matching area"),
-                                (RemixTool::Dropper, "Eyedropper: pick a colour from the image"),
-                                (RemixTool::Emoji, "Emoji: Discord emoji"),
-                                (RemixTool::Sticker, "Sticker: server stickers"),
-                            ] {
-                                if tool_button(ui, tool, st.tool == tool, t.accent, t.text_normal, tip) {
-                                    st.tool = tool;
+                egui::SidePanel::left("remix_tools").exact_width(104.0).resizable(false).show_inside(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        for pair in TOOLS.chunks(2) {
+                            ui.horizontal(|ui| {
+                                for (tool, tip) in pair {
+                                    if tool_button(ui, *tool, st.tool == *tool, t.accent, t.text_normal, tip) {
+                                        st.tool = *tool;
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
                         ui.separator();
-                        ui.vertical(|ui| {
-                            ui.set_width(58.0);
-                            for row in PALETTE.chunks(2) {
-                                ui.horizontal(|ui| {
-                                    for &color in row {
-                                        let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                                        ui.painter().rect(rect, 4.0, color, egui::Stroke::new(1.0_f32, if st.color == color { Color32::WHITE } else { Color32::from_gray(80) }));
-                                        if resp.clicked() {
-                                            st.color = color;
-                                            if !st.recent.contains(&color) {
-                                                st.recent.insert(0, color);
-                                                st.recent.truncate(8);
+                        for row in PALETTE.chunks(2) {
+                            ui.horizontal(|ui| {
+                                for &color in row {
+                                    if swatch(ui, color, st.color == color) {
+                                        st.use_color(color);
+                                    }
+                                }
+                            });
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Recent").size(11.0).color(Color32::GRAY));
+                        let recent = st.recent.clone();
+                        for row in recent.chunks(2) {
+                            ui.horizontal(|ui| {
+                                for &color in row {
+                                    if swatch(ui, color, st.color == color) {
+                                        st.use_color(color);
+                                    }
+                                }
+                            });
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut st.hex).hint_text("#RRGGBB").desired_width(84.0));
+                        if let Some(color) = parse_hex(&st.hex) {
+                            st.use_color(color);
+                            st.hex.clear();
+                        }
+                    });
+                });
+                egui::SidePanel::right("remix_side").exact_width(200.0).resizable(false).show_inside(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        match st.tool {
+                            RemixTool::Text => {
+                                ui.add(egui::TextEdit::multiline(&mut st.text).hint_text("Type, then click the image").desired_rows(3).desired_width(f32::INFINITY));
+                                if !st.objects.is_empty() {
+                                    ui.label(egui::RichText::new("Text objects").size(11.0).color(Color32::GRAY));
+                                    let ids: Vec<usize> = st.objects.iter().map(|o| o.id).collect();
+                                    for id in ids {
+                                        let label = st.objects.iter().find(|o| o.id == id).map(|o| o.text.clone()).unwrap_or_default();
+                                        ui.horizontal(|ui| {
+                                            if ui.selectable_label(st.active == Some(id), label).clicked() {
+                                                st.active = Some(id);
                                             }
+                                            if ui.small_button("x").clicked() {
+                                                st.active = Some(id);
+                                                st.delete_active();
+                                                st.update(ctx);
+                                            }
+                                        });
+                                    }
+                                }
+                                ui.separator();
+                            }
+                            RemixTool::Emoji => {
+                                ui.label(egui::RichText::new("Discord emoji").size(12.0).color(Color32::GRAY));
+                                egui::ScrollArea::vertical().id_salt("remix_emoji").max_height(260.0).show(ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (_, emojis) in crate::emoji_data::CATEGORIES.iter() {
+                                            for (emoji, _) in emojis.iter().take(40) {
+                                                let url = crate::emoji::twemoji_url(emoji);
+                                                if ui.add(egui::ImageButton::new(egui::Image::new(url).fit_to_exact_size(vec2(24.0, 24.0)))).clicked() {
+                                                    fetch_stamp(&mut st, crate::emoji::twemoji_url(emoji), false);
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.separator();
+                            }
+                            RemixTool::Sticker => {
+                                ui.label(egui::RichText::new("Server stickers").size(12.0).color(Color32::GRAY));
+                                egui::ScrollArea::vertical().id_salt("remix_stickers").max_height(260.0).show(ui, |ui| {
+                                    for (id, format, name) in &stickers {
+                                        if *format == 3 {
+                                            continue;
+                                        }
+                                        let Some(uri) = discord::model::Sticker::image_url(*id, *format, 160) else { continue };
+                                        let label = if name.is_empty() { "sticker".to_string() } else { name.clone() };
+                                        if ui.add(egui::ImageButton::new(egui::Image::new(uri.clone()).fit_to_exact_size(vec2(48.0, 48.0)))).on_hover_text(label).clicked() {
+                                            fetch_stamp(&mut st, uri, true);
                                         }
                                     }
                                 });
+                                ui.separator();
                             }
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new("Recent").size(11.0).color(Color32::GRAY));
-                            for &color in &st.recent {
-                                let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                                ui.painter().rect(rect, 4.0, color, egui::Stroke::new(1.0_f32, if st.color == color { Color32::WHITE } else { Color32::from_gray(80) }));
-                                if resp.clicked() {
-                                    st.color = color;
-                                }
-                            }
-                            ui.add_space(6.0);
-                            ui.add(egui::TextEdit::singleline(&mut st.hex).hint_text("#RRGGBB").desired_width(54.0));
-                            if let Some(color) = parse_hex(&st.hex) {
-                                st.color = color;
-                                if !st.recent.contains(&color) {
-                                    st.recent.insert(0, color);
-                                    st.recent.truncate(8);
-                                }
-                                st.hex.clear();
-                            }
-                        });
-                        ui.separator();
-                        let right_width = 190.0;
-                        let avail = ui.available_size();
-                        let size = vec2((avail.x - right_width - 16.0).max(240.0), (avail.y - 8.0).max(220.0));
-                        let (canvas_rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-                        let (iw, ih) = st.layer().dimensions();
-                        let fit = (canvas_rect.width() / iw as f32).min(canvas_rect.height() / ih as f32).max(0.01);
-                        let scale = fit * st.zoom;
-                        let center = canvas_rect.center() + st.pan;
-                        let image_rect = Rect::from_center_size(center, vec2(iw as f32 * scale, ih as f32 * scale));
-                        ui.painter().rect_filled(canvas_rect, 4.0, Color32::from_rgb(30, 31, 34));
-                        ui.painter().image(st.texture.id(), image_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                        let to_image = |p: Pos2| Pos2::new(((p.x - image_rect.min.x) / scale).clamp(0.0, iw as f32), ((p.y - image_rect.min.y) / scale).clamp(0.0, ih as f32));
-                        let pointer = resp.interact_pointer_pos().map(to_image);
-                        // Pan with the middle mouse button; the wheel zooms.
-                        if resp.middle_clicked() || resp.dragged_by(egui::PointerButton::Middle) {
-                            st.pan += resp.drag_delta();
+                            _ => {}
                         }
-                        let wheel = ui.input(|i| i.raw_scroll_delta.y);
-                        if wheel != 0.0 {
-                            if ui.input(|i| i.modifiers.ctrl || i.modifiers.alt) {
-                                let old = st.zoom;
-                                let next = (old * (-wheel * 0.001).exp()).clamp(0.1, 12.0);
-                                if let Some(p) = pointer {
-                                    let old_center = canvas_rect.center() + st.pan;
-                                    let wanted = p - (p - old_center) * (next / old);
-                                    st.pan = wanted - canvas_rect.center();
-                                }
-                                st.zoom = next;
-                            } else if ui.input(|i| i.modifiers.shift) {
-                                st.zoom = (st.zoom + wheel * 0.01).clamp(0.1, 12.0);
-                            } else {
-                                st.pan.y -= wheel * 0.4;
-                            }
-                        }
-                        if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Plus)) {
-                            st.zoom = (st.zoom * 1.25).min(12.0);
-                        }
-                        if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Minus)) {
-                            st.zoom = (st.zoom / 1.25).max(0.1);
-                        }
-                        if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Num0)) {
-                            st.zoom = 1.0;
-                            st.pan = Vec2::ZERO;
-                        }
-                        match st.tool {
-                            RemixTool::Brush | RemixTool::Eraser | RemixTool::Highlighter => {
-                                let erase = st.tool == RemixTool::Eraser;
-                                let alpha = if st.tool == RemixTool::Highlighter { (st.opacity * 115.0) as u8 } else { (st.opacity * 255.0) as u8 };
-                                if resp.is_pointer_button_down_on() {
-                                    if let Some(p) = pointer {
-                                        if ui.input(|i| i.modifiers.shift) {
-                                            if let Some(anchor) = st.line_anchor {
-                                                if st.drag.is_none() {
-                                                    st.push_undo();
-                                                }
-                                                st.line(anchor, p, erase, alpha);
-                                            } else {
-                                                st.line_anchor = Some(p);
-                                            }
-                                            st.drag = Some(p);
-                                        } else {
-                                            if st.drag.is_none() {
-                                                st.push_undo();
-                                            }
-                                            let from = st.drag.unwrap_or(p);
-                                            st.stroke(from, p, erase, alpha);
-                                            st.drag = Some(p);
-                                        }
-                                        st.update(ctx);
-                                    }
-                                } else {
-                                    if let Some(p) = st.drag.take() {
-                                        st.line_anchor = Some(p);
-                                    }
-                                }
-                            }
-                            RemixTool::Crop => {
-                                if resp.is_pointer_button_down_on() {
-                                    if let Some(p) = pointer {
-                                        if st.crop_a.is_none() || resp.drag_started() {
-                                            st.crop_a = Some(p);
-                                        }
-                                        st.crop_b = Some(p);
-                                    }
-                                }
-                            }
-                            RemixTool::Rect => {
-                                if resp.is_pointer_button_down_on() {
-                                    if let Some(p) = pointer {
-                                        if st.rect_start.is_none() {
-                                            st.rect_start = Some(p);
-                                        }
-                                    }
-                                } else if let Some(start) = st.rect_start.take() {
-                                    if let Some(end) = pointer {
-                                        st.push_undo();
-                                        let color = st.color.to_array();
-                                        fill_rect(st.layer_mut(), start, end, color);
-                                        st.update(ctx);
-                                    }
-                                }
-                            }
-                            RemixTool::Fill => {
-                                if resp.clicked() {
-                                    if let Some(p) = pointer {
-                                        st.fill(p);
-                                        st.update(ctx);
-                                    }
-                                }
-                            }
-                            RemixTool::Dropper => {
-                                if resp.clicked() {
-                                    if let Some(p) = pointer {
-                                        let x = p.x as u32;
-                                        let y = p.y as u32;
-                                        if x < iw && y < ih {
-                                            let px = *st.layer().get_pixel(x, y);
-                                            st.color = Color32::from_rgba_unmultiplied(px[0], px[1], px[2], px[3]);
-                                            if !st.recent.contains(&st.color) {
-                                                st.recent.insert(0, st.color);
-                                                st.recent.truncate(8);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            RemixTool::Text => {
-                                if resp.drag_stopped() {
-                                    st.text_drag = None;
-                                }
-                                if let Some(p) = pointer {
-                                    if let Some((idx, off)) = st.text_drag {
-                                        if resp.is_pointer_button_down_on() {
-                                            if let Some(object) = st.objects.get_mut(idx) {
-                                                object.at = p - off;
-                                            }
-                                            st.update(ctx);
-                                        }
-                                    } else if resp.drag_started() {
-                                        if let Some(idx) = st.objects.iter().position(|o| text_hit(o, p)) {
-                                            st.active = Some(st.objects[idx].id);
-                                            st.push_undo();
-                                            st.text_drag = Some((idx, p - st.objects[idx].at));
-                                        }
-                                    } else if resp.clicked() {
-                                        if let Some(idx) = st.objects.iter().position(|o| text_hit(o, p)) {
-                                            st.active = Some(st.objects[idx].id);
-                                        } else {
-                                            st.add_text(p);
-                                            st.update(ctx);
-                                        }
-                                    }
-                                }
-                            }
-                            RemixTool::Emoji | RemixTool::Sticker => {
-                                if resp.clicked() {
-                                    if let Some(p) = pointer {
-                                        st.stamp_at(p.x, p.y);
-                                        st.update(ctx);
-                                    }
-                                }
-                            }
-                        }
-                        // Crop and shape overlays.
-                        if st.tool == RemixTool::Crop {
-                            if let Some((x, y, w, h)) = st.crop_rect() {
-                                let r = Rect::from_min_size(image_rect.min + vec2(x as f32, y as f32) * scale, vec2(w as f32, h as f32) * scale);
-                                let dark = Color32::from_black_alpha(120);
-                                ui.painter().rect_filled(Rect::from_min_max(image_rect.min, Pos2::new(image_rect.max.x, r.min.y)), 0.0, dark);
-                                ui.painter().rect_filled(Rect::from_min_max(Pos2::new(image_rect.min.x, r.max.y), image_rect.max), 0.0, dark);
-                                ui.painter().rect_filled(Rect::from_min_max(Pos2::new(image_rect.min.x, r.min.y), Pos2::new(r.min.x, r.max.y)), 0.0, dark);
-                                ui.painter().rect_filled(Rect::from_min_max(Pos2::new(r.max.x, r.min.y), Pos2::new(image_rect.max.x, r.max.y)), 0.0, dark);
-                                ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(2.0_f32, Color32::WHITE));
-                            }
-                        }
-                        if st.tool == RemixTool::Rect {
-                            if let (Some(a), Some(b)) = (st.rect_start, pointer) {
-                                let a = image_rect.min + a.to_vec2() * scale;
-                                let b = image_rect.min + b.to_vec2() * scale;
-                                let r = Rect::from_min_max(a, b);
-                                ui.painter().rect_stroke(r, 0.0, egui::Stroke::new(1.5_f32, st.color));
-                            }
-                        }
-                        // Reticle for brush/eraser/highlighter.
-                        if matches!(st.tool, RemixTool::Brush | RemixTool::Eraser | RemixTool::Highlighter) {
-                            if let Some(p) = pointer {
-                                let radius = st.brush * scale * 0.5;
-                                ui.painter().circle_stroke(p, radius, egui::Stroke::new(1.0_f32, Color32::WHITE));
-                                ui.painter().circle_stroke(p, radius, egui::Stroke::new(2.0_f32, st.color));
-                            }
-                        }
-                        // Selected text object's outline.
-                        if let Some(id) = st.active {
-                            if let Some(object) = st.objects.iter().find(|o| o.id == id) {
-                                let top_left = image_rect.min + object.at.to_vec2() * scale;
-                                let width = text_width(object) * scale;
-                                let height = object.size * 1.25 * scale;
-                                let r = Rect::from_min_size(top_left - vec2(3.0, 3.0), vec2(width + 6.0, height + 6.0));
-                                ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, Color32::from_rgb(150, 190, 255)));
-                            }
-                        }
-                    ui.separator();
-                    egui::ScrollArea::vertical().id_salt("remix_tools").show(ui, |ui| {
-                        ui.set_width(right_width);
+                        ui.label(egui::RichText::new("Layers").size(12.0).color(Color32::GRAY));
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Layers").size(12.0).color(Color32::GRAY));
                             if ui.small_button("Add").on_hover_text("Add a transparent layer above").clicked() {
                                 st.add_layer();
                                 st.update(ctx);
@@ -1079,91 +1024,202 @@ impl RustCord {
                                 }
                             });
                         }
-                        ui.separator();
-                        ui.label(egui::RichText::new("Tools").size(12.0).color(Color32::GRAY));
-                        ui.separator();
-                        ui.add_space(6.0);
-                        if st.tool == RemixTool::Text {
-                            ui.add(egui::TextEdit::multiline(&mut st.text).hint_text("Type, then click the image").desired_width(f32::INFINITY));
-                            ui.add(egui::Slider::new(&mut st.text_size, 8.0..=200.0).text("Text size"));
-                            ui.checkbox(&mut st.mono, "Code font");
-                            if !st.objects.is_empty() {
-                                ui.label(egui::RichText::new("Text objects").size(11.0).color(Color32::GRAY));
-                                let ids: Vec<usize> = st.objects.iter().map(|o| o.id).collect();
-                                for id in ids {
-                                    let label = st.objects.iter().find(|o| o.id == id).map(|o| o.text.clone()).unwrap_or_default();
-                                    ui.horizontal(|ui| {
-                                        if ui.selectable_label(st.active == Some(id), label).clicked() {
-                                            st.active = Some(id);
-                                        }
-                                        if ui.small_button("x").clicked() {
-                                            st.active = Some(id);
-                                            st.delete_active();
-                                            st.update(ctx);
-                                        }
-                                    });
-                                }
-                            }
-                        }
-                        if st.tool == RemixTool::Crop {
-                            if ui.button("Apply crop").clicked() {
-                                st.apply_crop();
-                                st.update(ctx);
-                            }
-                            if ui.button("Cancel crop").clicked() {
-                                st.crop_a = None;
-                                st.crop_b = None;
-                            }
-                            if ui.button("Reset image").on_hover_text("Restore the original and remove all edits").clicked() {
-                                st.reset_crop();
-                                st.update(ctx);
-                            }
-                        }
-                        if st.tool == RemixTool::Emoji {
-                            ui.label(egui::RichText::new("Discord emoji").size(12.0).color(Color32::GRAY));
-                            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    for (_, emojis) in crate::emoji_data::CATEGORIES.iter() {
-                                        for (emoji, _) in emojis.iter().take(40) {
-                                            let url = crate::emoji::twemoji_url(emoji);
-                                            if ui.add(egui::ImageButton::new(egui::Image::new(url).fit_to_exact_size(vec2(24.0, 24.0)))).clicked() {
-                                                fetch_stamp(&mut st, crate::emoji::twemoji_url(emoji), false);
-                                            }
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                        if st.tool == RemixTool::Sticker {
-                            ui.label(egui::RichText::new("Server stickers").size(12.0).color(Color32::GRAY));
-                            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                                for (id, format, name) in &stickers {
-                                    if *format == 3 {
-                                        continue;
-                                    }
-                                    let Some(uri) = discord::model::Sticker::image_url(*id, *format, 160) else { continue };
-                                    let label = if name.is_empty() { "sticker".to_string() } else { name.clone() };
-                                    if ui.add(egui::ImageButton::new(egui::Image::new(uri.clone()).fit_to_exact_size(vec2(48.0, 48.0)))).on_hover_text(label).clicked() {
-                                        fetch_stamp(&mut st, uri, true);
-                                    }
-                                }
-                            });
-                        }
-                        if st.pending.is_some() {
-                            ui.label(egui::RichText::new("Loading…").color(Color32::GRAY));
-                        }
-                        if !st.status.is_empty() {
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(&st.status).size(11.0).color(Color32::GRAY));
-                        }
-                    });
                     });
                 });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut st.brush, 1.0..=80.0).text("Size"));
-                    ui.add(egui::Slider::new(&mut st.opacity, 0.05..=1.0).text("Opacity"));
-                    ui.label(egui::RichText::new(format!("{}×{}", st.layer().width(), st.layer().height())).color(Color32::GRAY));
+                egui::CentralPanel::default().show_inside(ui, |ui| {
+                    let (canvas_rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+                    let painter = ui.painter_at(canvas_rect);
+                    let (iw, ih) = st.layer().dimensions();
+                    let fit = (canvas_rect.width() / iw as f32).min(canvas_rect.height() / ih as f32).max(0.01);
+                    let scale = fit * st.zoom;
+                    let image_rect = Rect::from_center_size(canvas_rect.center() + st.pan, vec2(iw as f32, ih as f32) * scale);
+                    let to_image = |p: Pos2| Pos2::new((p.x - image_rect.min.x) / scale, (p.y - image_rect.min.y) / scale);
+                    let pointer = resp.interact_pointer_pos().map(to_image);
+                    let space = ui.input(|i| i.key_down(egui::Key::Space));
+                    let panning = resp.dragged_by(egui::PointerButton::Middle) || (space && resp.dragged_by(egui::PointerButton::Primary));
+                    if panning {
+                        st.pan += resp.drag_delta();
+                    }
+                    let (wheel, modifiers, hover) = ui.input(|i| (i.raw_scroll_delta, i.modifiers, i.pointer.hover_pos()));
+                    if resp.hovered() && wheel != Vec2::ZERO {
+                        if modifiers.ctrl || modifiers.alt || modifiers.shift {
+                            let old = st.zoom;
+                            let next = (old * (wheel.y * 0.001).exp()).clamp(0.1, 12.0);
+                            if let Some(p) = hover {
+                                let rel = p - canvas_rect.center();
+                                st.pan = rel - (rel - st.pan) * (next / old);
+                            }
+                            st.zoom = next;
+                        } else {
+                            st.pan += wheel;
+                        }
+                    }
+
+                    painter.rect_filled(canvas_rect, 4.0, Color32::from_rgb(30, 31, 34));
+                    let view = image_rect.intersect(canvas_rect);
+                    if view.is_positive() {
+                        let square = 10.0;
+                        painter.rect_filled(view, 0.0, Color32::from_gray(235));
+                        let x0 = ((view.min.x - image_rect.min.x) / square).floor() as i32;
+                        let x1 = ((view.max.x - image_rect.min.x) / square).ceil() as i32;
+                        let y0 = ((view.min.y - image_rect.min.y) / square).floor() as i32;
+                        let y1 = ((view.max.y - image_rect.min.y) / square).ceil() as i32;
+                        for iy in y0..y1 {
+                            for ix in x0..x1 {
+                                if (ix + iy) % 2 == 0 {
+                                    continue;
+                                }
+                                let r = Rect::from_min_size(image_rect.min + vec2(ix as f32, iy as f32) * square, vec2(square, square)).intersect(view);
+                                painter.rect_filled(r, 0.0, Color32::from_gray(200));
+                            }
+                        }
+                    }
+                    painter.image(st.texture.id(), image_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+
+                    let alpha = (st.opacity * 255.0) as u8;
+                    if !panning {
+                        match st.tool {
+                            RemixTool::Brush | RemixTool::Eraser | RemixTool::Highlighter => {
+                                let erase = st.tool == RemixTool::Eraser;
+                                let paint_alpha = if st.tool == RemixTool::Highlighter { (st.opacity * 115.0) as u8 } else { alpha };
+                                if resp.is_pointer_button_down_on() {
+                                    if let Some(p) = pointer {
+                                        let last = st.drag;
+                                        match last {
+                                            None => {
+                                                st.push_undo();
+                                                st.stroke_seen.clear();
+                                                let from = if ui.input(|i| i.modifiers.shift) { st.line_anchor.unwrap_or(p) } else { p };
+                                                st.stroke(from, p, erase, paint_alpha);
+                                            }
+                                            Some(last) => st.stroke(last, p, erase, paint_alpha),
+                                        }
+                                        st.drag = Some(p);
+                                        st.update(ctx);
+                                    }
+                                } else if let Some(last) = st.drag.take() {
+                                    st.line_anchor = Some(last);
+                                    st.stroke_seen = Vec::new();
+                                }
+                            }
+                            RemixTool::Crop => {
+                                if resp.is_pointer_button_down_on() {
+                                    if let Some(p) = pointer {
+                                        if st.drag.is_none() {
+                                            st.crop_a = Some(p);
+                                        }
+                                        st.drag = Some(p);
+                                        st.crop_b = Some(p);
+                                    }
+                                } else {
+                                    st.drag = None;
+                                }
+                            }
+                            RemixTool::Rect => {
+                                if resp.is_pointer_button_down_on() {
+                                    if st.rect_start.is_none() {
+                                        st.rect_start = pointer;
+                                    }
+                                } else if let Some(start) = st.rect_start.take() {
+                                    if let Some(end) = pointer {
+                                        st.push_undo();
+                                        let color = st.color.to_array();
+                                        fill_rect(st.layer_mut(), start, end, color, alpha);
+                                        st.update(ctx);
+                                    }
+                                }
+                            }
+                            RemixTool::Fill => {
+                                if resp.clicked() {
+                                    if let Some(p) = pointer {
+                                        let tolerance = st.fill_tolerance;
+                                        st.fill(p, tolerance, alpha);
+                                        st.update(ctx);
+                                    }
+                                }
+                            }
+                            RemixTool::Dropper => {
+                                if resp.clicked() {
+                                    if let Some(p) = pointer {
+                                        if p.x >= 0.0 && p.y >= 0.0 && (p.x as u32) < iw && (p.y as u32) < ih {
+                                            let image = st.composed();
+                                            let px = image.get_pixel(p.x as u32, p.y as u32);
+                                            st.use_color(Color32::from_rgb(px[0], px[1], px[2]));
+                                        }
+                                    }
+                                }
+                            }
+                            RemixTool::Text => {
+                                if resp.drag_stopped() {
+                                    st.text_drag = None;
+                                }
+                                if let Some(p) = pointer {
+                                    if let Some((idx, off)) = st.text_drag {
+                                        if resp.is_pointer_button_down_on() {
+                                            if let Some(object) = st.objects.get_mut(idx) {
+                                                object.at = p - off;
+                                            }
+                                            st.update(ctx);
+                                        }
+                                    } else if resp.drag_started() {
+                                        if let Some(idx) = st.objects.iter().position(|o| text_hit(o, p)) {
+                                            st.active = Some(st.objects[idx].id);
+                                            st.push_undo();
+                                            st.text_drag = Some((idx, p - st.objects[idx].at));
+                                        }
+                                    } else if resp.clicked() {
+                                        if let Some(idx) = st.objects.iter().position(|o| text_hit(o, p)) {
+                                            st.active = Some(st.objects[idx].id);
+                                        } else {
+                                            st.active = None;
+                                            st.add_text(p);
+                                            st.update(ctx);
+                                        }
+                                    }
+                                }
+                            }
+                            RemixTool::Emoji | RemixTool::Sticker => {
+                                if resp.clicked() {
+                                    if let Some(p) = pointer {
+                                        st.stamp_at(p.x, p.y);
+                                        st.update(ctx);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if st.tool == RemixTool::Crop {
+                        if let Some((x, y, w, h)) = st.crop_rect() {
+                            let r = Rect::from_min_size(image_rect.min + vec2(x as f32, y as f32) * scale, vec2(w as f32, h as f32) * scale);
+                            let dark = Color32::from_black_alpha(120);
+                            painter.rect_filled(Rect::from_min_max(image_rect.min, Pos2::new(image_rect.max.x, r.min.y)), 0.0, dark);
+                            painter.rect_filled(Rect::from_min_max(Pos2::new(image_rect.min.x, r.max.y), image_rect.max), 0.0, dark);
+                            painter.rect_filled(Rect::from_min_max(Pos2::new(image_rect.min.x, r.min.y), Pos2::new(r.min.x, r.max.y)), 0.0, dark);
+                            painter.rect_filled(Rect::from_min_max(Pos2::new(r.max.x, r.min.y), Pos2::new(image_rect.max.x, r.max.y)), 0.0, dark);
+                            painter.rect_stroke(r, 0.0, egui::Stroke::new(2.0_f32, Color32::WHITE));
+                        }
+                    }
+                    if st.tool == RemixTool::Rect {
+                        if let (Some(a), Some(b)) = (st.rect_start, pointer) {
+                            let r = Rect::from_two_pos(image_rect.min + a.to_vec2() * scale, image_rect.min + b.to_vec2() * scale);
+                            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.5_f32, st.color));
+                        }
+                    }
+                    if let Some(id) = st.active {
+                        if let Some(object) = st.objects.iter().find(|o| o.id == id) {
+                            let r = Rect::from_min_size(image_rect.min + object.at.to_vec2() * scale, text_extent(object) * scale).expand(3.0);
+                            painter.rect_stroke(r, 2.0, egui::Stroke::new(1.0_f32, Color32::from_rgb(150, 190, 255)));
+                        }
+                    }
+                    if matches!(st.tool, RemixTool::Brush | RemixTool::Eraser | RemixTool::Highlighter) && resp.hovered() && !panning {
+                        ctx.set_cursor_icon(egui::CursorIcon::None);
+                        if let Some(p) = resp.hover_pos() {
+                            let r = (st.brush * scale * 0.5).max(1.0);
+                            painter.circle_stroke(p, r + 0.5, egui::Stroke::new(1.0_f32, Color32::BLACK));
+                            painter.circle_stroke(p, r, egui::Stroke::new(1.0_f32, Color32::WHITE));
+                        }
+                    }
                 });
             });
         match action {
@@ -1242,32 +1298,42 @@ fn copy_image(image: &RgbaImage) {
     }
 }
 
-fn fill_rect(image: &mut RgbaImage, a: Pos2, b: Pos2, color: [u8; 4]) {
+fn fill_rect(image: &mut RgbaImage, a: Pos2, b: Pos2, color: [u8; 4], alpha: u8) {
     let (w, h) = image.dimensions();
     let x0 = a.x.min(b.x).clamp(0.0, w as f32) as u32;
     let y0 = a.y.min(b.y).clamp(0.0, h as f32) as u32;
     let x1 = a.x.max(b.x).clamp(0.0, w as f32) as u32;
     let y1 = a.y.max(b.y).clamp(0.0, h as f32) as u32;
-    for y in y0..=y1 {
-        for x in x0..=x1 {
-            *image.get_pixel_mut(x, y) = Rgba(color);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            blend(image.get_pixel_mut(x, y), color, alpha);
         }
     }
 }
 
-fn text_width(object: &TextObject) -> f32 {
+/// Size of a text object in image pixels, matching how `draw_text` lays it out.
+fn text_extent(object: &TextObject) -> Vec2 {
     use ab_glyph::{Font, PxScale, ScaleFont};
-    let scale = PxScale::from(object.size.max(4.0));
     let font = font(object.mono);
-    let scaled = font.as_scaled(scale);
-    object.text.chars().map(|ch| scaled.h_advance(font.glyph_id(ch))).sum::<f32>()
+    let scaled = font.as_scaled(PxScale::from(object.size.max(4.0)));
+    let mut width: f32 = 0.0;
+    let mut lines = 0;
+    for line in object.text.split('\n') {
+        lines += 1;
+        width = width.max(line.chars().map(|ch| scaled.h_advance(font.glyph_id(ch))).sum());
+    }
+    vec2(width, lines as f32 * object.size * 1.2)
 }
 
 fn text_hit(object: &TextObject, p: Pos2) -> bool {
-    p.x >= object.at.x - 8.0
-        && p.x <= object.at.x + text_width(object) + 8.0
-        && p.y >= object.at.y - 8.0
-        && p.y <= object.at.y + object.size * 1.3 + 8.0
+    Rect::from_min_size(object.at, text_extent(object)).expand(8.0).contains(p)
+}
+
+fn swatch(ui: &mut egui::Ui, color: Color32, selected: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let stroke = if selected { egui::Stroke::new(2.0_f32, Color32::WHITE) } else { egui::Stroke::new(1.0_f32, Color32::from_gray(80)) };
+    ui.painter().rect(rect, 4.0, color, stroke);
+    resp.clicked()
 }
 
 fn parse_hex(text: &str) -> Option<Color32> {
@@ -1288,16 +1354,22 @@ mod tests {
         RemixState::new(&ctx, discord::model::Id(1), "test.png".into(), image::RgbaImage::new(8, 8))
     }
 
+    /// One press-and-release at a point: the stroke mask is cleared on every press.
+    fn dab(st: &mut RemixState, x: f32, y: f32, erase: bool, alpha: u8) {
+        st.stroke_seen.clear();
+        st.stroke(Pos2::new(x, y), Pos2::new(x, y), erase, alpha);
+    }
+
     #[test]
     fn layers_stack_compose_and_merge() {
         let mut st = state();
         st.color = Color32::from_rgb(255, 0, 0);
-        st.dot(1.0, 1.0, 2.0, false, 255);
+        dab(&mut st, 1.0, 1.0, false, 255);
         st.add_layer();
         assert_eq!(st.layers.len(), 2);
         assert_eq!(st.active_layer, 1);
         st.color = Color32::from_rgb(0, 0, 255);
-        st.dot(5.0, 5.0, 2.0, false, 255);
+        dab(&mut st, 5.0, 5.0, false, 255);
         assert_eq!(st.layer().get_pixel(5, 5)[2], 255);
         st.layers[1].visible = false;
         assert_eq!(st.composed().get_pixel(5, 5)[3], 0);
@@ -1337,7 +1409,7 @@ mod tests {
     fn brush_and_undo_redo_restore_pixels() {
         let mut st = state();
         st.push_undo();
-        st.dot(2.0, 2.0, 1.0, false, 255);
+        dab(&mut st, 2.0, 2.0, false, 255);
         assert!(st.layer().get_pixel(2, 2)[3] > 0);
         st.undo();
         assert_eq!(st.layer().get_pixel(2, 2)[3], 0);
@@ -1349,9 +1421,9 @@ mod tests {
     fn eraser_clears_pixels() {
         let mut st = state();
         st.push_undo();
-        st.dot(3.0, 3.0, 2.0, false, 255);
+        dab(&mut st, 3.0, 3.0, false, 255);
         st.push_undo();
-        st.dot(3.0, 3.0, 2.0, true, 255);
+        dab(&mut st, 3.0, 3.0, true, 255);
         assert_eq!(st.layer().get_pixel(3, 3)[3], 0);
         st.undo();
         assert!(st.layer().get_pixel(3, 3)[3] > 0);
@@ -1362,17 +1434,37 @@ mod tests {
     #[test]
     fn highlighter_is_translucent() {
         let mut st = state();
-        st.dot(4.0, 4.0, 2.0, false, 90);
+        dab(&mut st, 4.0, 4.0, false, 90);
         assert!(st.layer().get_pixel(4, 4)[3] < 255);
+    }
+
+    #[test]
+    fn stroke_opacity_does_not_build_up() {
+        let mut st = state();
+        st.brush = 6.0;
+        let a = Pos2::new(4.0, 4.0);
+        st.stroke(a, a, false, 128);
+        let once = st.layer().get_pixel(4, 4)[3];
+        st.stroke(a, a, false, 128);
+        assert_eq!(st.layer().get_pixel(4, 4)[3], once);
     }
 
     #[test]
     fn shift_line_is_straight() {
         let mut st = state();
-        st.line(Pos2::new(0.0, 0.0), Pos2::new(3.0, 3.0), false, 255);
+        st.brush = 2.0;
+        st.stroke(Pos2::new(0.0, 0.0), Pos2::new(3.0, 3.0), false, 255);
         for i in 0..4 {
             assert!(st.layer().get_pixel(i, i)[3] > 0);
         }
+    }
+
+    #[test]
+    fn rect_clamps_to_the_canvas() {
+        let mut img = image::RgbaImage::new(8, 8);
+        fill_rect(&mut img, Pos2::new(2.0, 2.0), Pos2::new(100.0, 100.0), [255, 0, 0, 255], 255);
+        assert_eq!(img.get_pixel(7, 7)[0], 255);
+        assert_eq!(img.get_pixel(1, 1)[3], 0);
     }
 
     #[test]
@@ -1400,8 +1492,19 @@ mod tests {
     #[test]
     fn flood_fill_changes_the_area() {
         let mut st = state();
-        st.fill(Pos2::new(1.0, 1.0));
+        st.fill(Pos2::new(1.0, 1.0), 0, 255);
         assert!(st.layer().pixels().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn flood_fill_stops_at_a_wall() {
+        let mut st = state();
+        for y in 0..8 {
+            st.layer_mut().put_pixel(4, y, Rgba([0, 0, 0, 255]));
+        }
+        st.fill(Pos2::new(0.0, 0.0), 0, 255);
+        assert_eq!(st.layer().get_pixel(3, 7)[3], 255);
+        assert_eq!(st.layer().get_pixel(5, 0)[3], 0);
     }
 
     #[test]
