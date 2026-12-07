@@ -165,6 +165,7 @@ pub struct WinState {
     bar: Rect,
     bar_h: f32,
     move_to: Option<Pos2>,
+    drag_from: Option<Vec2>,
     fixed: Option<Rect>,
     restore: Option<Rect>,
     maximized: bool,
@@ -178,6 +179,7 @@ impl WinState {
             bar: Rect::NOTHING,
             bar_h: 0.0,
             move_to: None,
+            drag_from: None,
             fixed: None,
             restore: None,
             maximized: false,
@@ -186,6 +188,7 @@ impl WinState {
     }
 
     fn toggle_maximize(&mut self) {
+        self.drag_from = None;
         if self.maximized {
             self.maximized = false;
             self.fixed = self.restore.take();
@@ -197,6 +200,7 @@ impl WinState {
     }
 
     fn toggle_minimize(&mut self) {
+        self.drag_from = None;
         if self.minimized {
             self.minimized = false;
             self.fixed = self.restore.take();
@@ -207,6 +211,21 @@ impl WinState {
             self.minimized = true;
             self.maximized = false;
         }
+    }
+
+    /// The window follows the pointer at a fixed offset, so a queued move is never fed back in.
+    fn start_drag(&mut self, pointer: Pos2) {
+        self.drag_from = Some(pointer - self.last.min);
+    }
+
+    fn drag_to(&mut self, pointer: Pos2) {
+        let offset = self.drag_from.unwrap_or_else(|| pointer - self.last.min);
+        self.drag_from = Some(offset);
+        self.move_to = Some(pointer - offset);
+    }
+
+    fn stop_drag(&mut self) {
+        self.drag_from = None;
     }
 }
 
@@ -256,6 +275,7 @@ pub struct RemixState {
     layer_rows: Vec<(usize, Rect)>,
     layer_press: Option<(usize, f64)>,
     layer_drag: Option<usize>,
+    layer_lift: Option<f64>,
     layer_drop: Option<usize>,
     pub win: WinState,
     first_frame: bool,
@@ -372,6 +392,7 @@ impl RemixState {
             layer_rows: Vec::new(),
             layer_press: None,
             layer_drag: None,
+            layer_lift: None,
             layer_drop: None,
             win: WinState::new(),
             first_frame: true,
@@ -692,6 +713,17 @@ impl RemixState {
         self.active = self.layers.iter().position(|l| l.id == active_id).unwrap_or(0);
         self.mark_all();
         self.update_status("Layer moved.");
+    }
+
+    /// Drops a layer into the visual gap between rows: 0 is above the top row, `len` below the bottom.
+    fn move_layer_to_gap(&mut self, from: usize, gap: usize) {
+        let n = self.layers.len();
+        if from >= n {
+            return;
+        }
+        let from_disp = n - 1 - from;
+        let pos = if from_disp < gap { gap - 1 } else { gap };
+        self.move_layer(from, (n - 1) - pos.min(n - 1));
     }
 
     fn move_active(&mut self, up: bool) {
@@ -1096,8 +1128,18 @@ impl RustCord {
         let shown = window.show(ctx, |ui| {
             egui::TopBottomPanel::top("remix_top").show_inside(ui, |ui| {
                 let drag = ui.interact(st.win.bar, egui::Id::new("remix_bar"), Sense::drag());
+                if drag.drag_started() {
+                    if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                        st.win.start_drag(p);
+                    }
+                }
                 if drag.dragged() && !maximized && !minimized {
-                    st.win.move_to = Some(st.win.last.min + drag.drag_delta());
+                    if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                        st.win.drag_to(p);
+                    }
+                }
+                if drag.drag_stopped() {
+                    st.win.stop_drag();
                 }
                 let row = ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Remix").size(16.0).strong());
@@ -1604,7 +1646,7 @@ fn layer_row(ui: &mut egui::Ui, st: &mut RemixState, i: usize) {
             st.select_layer(i);
         }
         let delete = ui.small_button("x").on_hover_text("Delete this layer").clicked();
-        // A press here starts the 0.5s hold that turns into a reorder drag.
+        // A press here starts the 0.3s hold that turns into a reorder drag.
         let held = thumb_resp.is_pointer_button_down_on() || label_resp.is_pointer_button_down_on();
         (held, delete)
     });
@@ -1642,35 +1684,67 @@ fn layer_label(ui: &mut egui::Ui, text: &str, selected: bool, width: f32) -> egu
 fn settle_layer_drag(ui: &egui::Ui, st: &mut RemixState) {
     let (now, pointer, down) = ui.input(|i| (i.time, i.pointer.interact_pos(), i.pointer.primary_down()));
     if let Some((id, start)) = st.layer_press {
-        if st.layer_drag.is_none() && down && now - start > 0.5 {
+        if st.layer_drag.is_none() && down && now - start > 0.3 {
             st.layer_drag = Some(id);
+            st.layer_lift = Some(now);
+            if let Some(idx) = st.layer_index(id) {
+                st.select_layer(idx);
+            }
         }
     }
     if let Some(id) = st.layer_drag {
-        st.layer_drop = pointer.and_then(|p| st.layer_rows.iter().find(|(_, r)| r.contains(p)).map(|(i, _)| *i));
-        let painter = ui.painter();
-        if let Some((_, r)) = st.layer_rows.iter().find(|(i, _)| Some(*i) == st.layer_drop) {
-            painter.rect_stroke(*r, 3.0, Stroke::new(1.5_f32, ui.visuals().selection.bg_fill));
+        let span = st.layer_rows.iter().map(|(_, r)| *r).reduce(|a, b| a.union(b));
+        st.layer_drop = pointer.filter(|p| span.is_some_and(|s| s.contains(*p))).map(|p| {
+            let mut gap = st.layer_rows.len();
+            for (k, (_, r)) in st.layer_rows.iter().enumerate() {
+                if p.y < r.center().y {
+                    gap = k;
+                    break;
+                }
+            }
+            gap
+        });
+        if let Some(gap) = st.layer_drop {
+            if let (Some((_, first)), Some((_, last))) = (st.layer_rows.first(), st.layer_rows.last()) {
+                // A line in the gap the layer will land in, like a text caret.
+                let y = st.layer_rows.get(gap).map(|(_, r)| r.top()).unwrap_or(last.bottom());
+                let line = Rect::from_min_max(Pos2::new(first.left(), y - 1.5), Pos2::new(first.right(), y + 1.5));
+                ui.painter().rect_filled(line, 1.5, ui.visuals().selection.bg_fill);
+            }
         }
         if let (Some(p), Some(idx)) = (pointer, st.layer_index(id)) {
-            painter.text(
-                p + vec2(12.0, 12.0),
-                egui::Align2::LEFT_TOP,
-                st.layers[idx].label(),
-                egui::FontId::proportional(13.0),
-                Color32::WHITE,
-            );
+            let lift = st.layer_lift.unwrap_or(now);
+            let animate = !super::REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed);
+            let t = ((now - lift) / 0.16).clamp(0.0, 1.0) as f32;
+            if animate && t < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            // Pick-up pop: overshoots 1.13 then settles at 1.05 while the card sits slightly high.
+            let pop = if animate { (1.0 - t).powi(2) } else { 0.0 };
+            let scale = 1.05 + 0.13 * pop;
+            let galley = ui.painter().layout_no_wrap(st.layers[idx].label(), egui::FontId::proportional(13.0 * scale), Color32::WHITE);
+            let pad = vec2(10.0, 7.0) * scale;
+            let size = galley.size() + pad * 2.0;
+            let dir = if p.x + size.x + 24.0 > ui.clip_rect().right() { -1.0 } else { 1.0 };
+            let center = p + vec2(dir * (12.0 + size.x * 0.5), -10.0 - size.y * 0.5 - 10.0 * pop);
+            let rect = Rect::from_center_size(center, size);
+            let painter = ui.painter();
+            painter.rect_filled(rect.translate(vec2(2.0, 3.0)), 6.0 * scale, Color32::from_black_alpha(90));
+            painter.rect_filled(rect, 6.0 * scale, Color32::from_black_alpha(230));
+            painter.rect_stroke(rect, 6.0 * scale, Stroke::new(1.5_f32, ui.visuals().selection.bg_fill));
+            painter.galley(rect.min + pad, galley, Color32::WHITE);
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         if !down {
-            if let (Some(from), Some(to)) = (st.layer_index(id), st.layer_drop) {
-                st.move_layer(from, to);
+            if let (Some(from), Some(gap)) = (st.layer_index(id), st.layer_drop) {
+                st.move_layer_to_gap(from, gap);
             }
         }
     }
     if !down {
         st.layer_press = None;
         st.layer_drag = None;
+        st.layer_lift = None;
         st.layer_drop = None;
     }
 }
@@ -2328,6 +2402,40 @@ mod tests {
     }
 
     #[test]
+    fn window_drag_follows_the_pointer_even_when_last_lags() {
+        let mut win = WinState::new();
+        win.last = Rect::from_min_size(Pos2::new(100.0, 100.0), vec2(600.0, 400.0));
+        win.start_drag(Pos2::new(130.0, 110.0)); // 30, 10 inside the bar
+        win.drag_to(Pos2::new(140.0, 120.0));
+        assert_eq!(win.move_to, Some(Pos2::new(110.0, 110.0)));
+        // Next frame the window has applied the queued move, but `last` may still hold the old rect.
+        win.drag_to(Pos2::new(150.0, 130.0));
+        assert_eq!(win.move_to, Some(Pos2::new(120.0, 120.0)), "the base is the pointer, not the lagging last rect");
+        win.stop_drag();
+        assert!(win.drag_from.is_none(), "release ends the drag");
+    }
+
+    #[test]
+    fn moving_to_a_gap_places_the_layer_on_that_line() {
+        let mut st = state();
+        st.add_layer();
+        st.add_layer(); // bottom to top: 0, 1, 2
+        st.active = 0;
+        st.move_layer_to_gap(0, 0); // layer 0 above the top row
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![1, 2, 0]);
+        st.move_layer_to_gap(2, 2); // layer 0 between the middle and bottom rows
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![1, 0, 2]);
+        st.move_layer_to_gap(1, 3); // layer 0 below the bottom row
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![0, 1, 2]);
+        st.move_layer_to_gap(1, 3); // layer 1 below the bottom row
+        let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![1, 0, 2]);
+    }
+
+    #[test]
     fn move_layer_reorders_and_undoes() {
         let mut st = state();
         st.add_layer();
@@ -2370,19 +2478,20 @@ mod tests {
         let bottom = st.layer_rows.iter().find(|(i, _)| *i == 0).expect("row 0").1;
         let top = st.layer_rows.iter().find(|(i, _)| *i == 2).expect("row 2").1;
         let from = Pos2::new(bottom.left() + 120.0, bottom.center().y);
-        let to = Pos2::new(top.left() + 120.0, top.center().y);
+        let to = Pos2::new(top.left() + 120.0, top.top() + 2.0);
         run_frame(&ctx, &mut st, 1.1, vec![egui::Event::PointerMoved(from), button(from, true)]);
         assert!(st.layer_press.is_some(), "a press on the row arms the hold");
-        run_frame(&ctx, &mut st, 1.3, vec![]);
-        assert!(st.layer_drag.is_none(), "0.2s is not a hold");
-        run_frame(&ctx, &mut st, 1.7, vec![]);
-        assert!(st.layer_drag.is_some(), "0.6s is a hold");
-        run_frame(&ctx, &mut st, 1.8, vec![egui::Event::PointerMoved(to)]);
-        assert_eq!(st.layer_drop, Some(2));
-        run_frame(&ctx, &mut st, 1.9, vec![button(to, false)]);
+        run_frame(&ctx, &mut st, 1.35, vec![]);
+        assert!(st.layer_drag.is_none(), "0.25s is not a hold");
+        run_frame(&ctx, &mut st, 1.45, vec![]);
+        assert!(st.layer_drag.is_some(), "0.35s is a hold");
+        assert!(st.layer_lift.is_some(), "picking the layer up starts the pop");
+        run_frame(&ctx, &mut st, 1.55, vec![egui::Event::PointerMoved(to)]);
+        assert_eq!(st.layer_drop, Some(0), "the line sits above the top row");
+        run_frame(&ctx, &mut st, 1.65, vec![button(to, false)]);
         let ids: Vec<usize> = st.layers.iter().map(|l| l.id).collect();
         assert_eq!(ids, vec![1, 2, 0]);
-        assert!(st.layer_drag.is_none() && st.layer_press.is_none());
+        assert!(st.layer_drag.is_none() && st.layer_press.is_none() && st.layer_lift.is_none());
     }
 
     #[test]
