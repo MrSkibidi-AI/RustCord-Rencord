@@ -989,6 +989,12 @@ impl RustCord {
     /// A file for the next message. How big it may be is Discord's call
     /// (Nitro, server boosts, rollouts): it says so when the message is sent.
     pub fn add_upload(&mut self, channel: Id, name: String, data: discord::model::UploadData, size: u64) {
+        self.add_upload_checked(channel, name, data, size, true);
+    }
+
+    /// `compress = false` when the caller already ran AutoCompress's encoder
+    /// on a worker (so the picture is not shrunk, or attempted, twice).
+    fn add_upload_checked(&mut self, channel: Id, name: String, data: discord::model::UploadData, size: u64, compress: bool) {
         // Like Discord: no files where you can't attach them (the message
         // would be refused with "Missing Permissions" once sent).
         let perms = self.store.channels.get(&channel).and_then(|c| self.store.channel_perms(c));
@@ -1000,9 +1006,33 @@ impl RustCord {
             self.toast("You can upload up to 10 files at once.", true);
             return;
         }
+        // A picture over the limit is re-encoded on a worker: the encoder is
+        // heavy enough to stall the window when it ran on this thread.
+        if compress {
+            if let discord::model::UploadData::Memory(bytes) = &data {
+                let limit = self.rencord.entries().iter()
+                    .find(|e| e.enabled && e.meta.id == rencord::plugins::auto_compress::ID)
+                    .map(|e| (e.settings.number("maxSizeMb").clamp(1.0, 500.0) * 1024.0 * 1024.0) as u64);
+                if let Some(limit) = limit.filter(|limit| bytes.len() as u64 > *limit) {
+                    if rencord::plugins::auto_compress::shrinkable(&name) {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let (job_name, job_bytes) = (name.clone(), bytes.clone());
+                        std::thread::spawn(move || {
+                            let (out_name, out) = rencord::plugins::auto_compress::shrink(&job_name, &job_bytes, limit)
+                                .unwrap_or_else(|| (job_name, job_bytes.to_vec()));
+                            let fits = out.len() as u64 <= limit;
+                            let _ = tx.send((out_name, out, fits));
+                        });
+                        self.image_jobs.push((channel, rx));
+                        self.toast(format!("Compressing {name}…"), false);
+                        return;
+                    }
+                }
+            }
+        }
         let mut upload = discord::model::Upload { filename: name, data };
         let before = size;
-        if !self.rencord.before_upload(channel, &mut upload) {
+        if compress && !self.rencord.before_upload(channel, &mut upload) {
             return;
         }
         let name = upload.filename;
@@ -1041,6 +1071,31 @@ impl RustCord {
             size,
             name,
         });
+    }
+
+    /// Pictures whose worker-side compression finished: add them like a paste.
+    pub fn upload_jobs_tick(&mut self) {
+        if self.image_jobs.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        self.image_jobs.retain_mut(|(channel, rx)| match rx.try_recv() {
+            Ok((name, bytes, fits)) => {
+                done.push((*channel, name, bytes, fits));
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        for (channel, name, bytes, fits) in done {
+            if fits {
+                self.toast(format!("Compressed {name} to {}", crate::ui::human_size(bytes.len() as u64)), false);
+            } else {
+                self.toast(format!("Couldn't shrink {name}; attaching it as is."), true);
+            }
+            let size = bytes.len() as u64;
+            self.add_upload_checked(channel, name, discord::model::UploadData::Memory(bytes.into()), size, false);
+        }
     }
 
     /// Bytes already in memory (a pasted picture).

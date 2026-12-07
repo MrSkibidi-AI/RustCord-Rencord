@@ -13,11 +13,7 @@ pub struct AutoCompress;
 /// A JPEG copy of `bytes` no bigger than `limit`, or `None` when the file is
 /// already small enough or isn't a still image that can be decoded.
 fn compress(name: &str, bytes: &[u8], limit: u64) -> Option<(String, Vec<u8>)> {
-    if bytes.len() as u64 <= limit {
-        return None;
-    }
-    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp") {
+    if bytes.len() as u64 <= limit || !shrinkable(name) {
         return None;
     }
     let mut img = image::DynamicImage::ImageRgb8(image::load_from_memory(bytes).ok()?.to_rgb8());
@@ -42,6 +38,18 @@ fn compress(name: &str, bytes: &[u8], limit: u64) -> Option<(String, Vec<u8>)> {
         );
     }
     None
+}
+
+/// Whether `name` is a still picture AutoCompress can shrink.
+pub fn shrinkable(name: &str) -> bool {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp")
+}
+
+/// The same encoder the upload hook uses, for callers that want it off the UI
+/// thread (attaching a big screenshot used to freeze the window).
+pub fn shrink(name: &str, bytes: &[u8], limit: u64) -> Option<(String, Vec<u8>)> {
+    compress(name, bytes, limit)
 }
 
 impl Plugin for AutoCompress {

@@ -212,6 +212,13 @@ pub struct RustCord {
     /// A chat image being downloaded for Remix.
     pub remix_pending: Option<std::sync::mpsc::Receiver<Result<image::RgbaImage, String>>>,
     pub remix_pending_name: Option<(Id, String)>,
+    /// A Remix export (encode, and Save's file write) running on a worker.
+    pub remix_export: Option<std::sync::mpsc::Receiver<Result<crate::ui::remix::Exported, String>>>,
+    /// Friends handed to Rencord; rebuilt only when the relationship list changes.
+    pub friends_sig: u64,
+    pub friends_set: std::sync::Arc<std::collections::HashSet<Id>>,
+    /// Big pictures being re-encoded off the UI thread (AutoCompress).
+    pub image_jobs: Vec<(Id, std::sync::mpsc::Receiver<(String, Vec<u8>, bool)>)>,
     pub shortcuts_open: bool,
     pub toasts: Vec<Toast>,
 
@@ -670,6 +677,10 @@ impl RustCord {
             remix: None,
             remix_pending: None,
             remix_pending_name: None,
+            remix_export: None,
+            friends_sig: 0,
+            friends_set: std::sync::Arc::default(),
+            image_jobs: Vec::new(),
             shortcuts_open: false,
             toasts: Vec::new(),
             config_dir,
@@ -4275,10 +4286,14 @@ impl eframe::App for RustCord {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
-        let friends: std::collections::HashSet<Id> = self.store.relationships.iter().filter(|(_, r)| r.kind == 1).map(|(id, _)| *id).collect();
-        rencord::set_friends(friends);
+        self.friends_tick();
         self.auto_streamer_tick();
+        self.upload_jobs_tick();
         self.remix_tick();
+        if self.remix_pending.is_some() || !self.image_jobs.is_empty() || self.remix_export.is_some() {
+            // Something is being read, re-encoded or exported off the UI thread.
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
         if !self.corners_rounded {
             self.corners_rounded = true;
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};

@@ -40,9 +40,11 @@ pub struct Cx<'a> {
 
 /// Who the logged-in user is friends with, refreshed by the client. Kept
 /// outside `Cx` so every plugin/test can construct one without extra state.
-static FRIENDS: std::sync::Mutex<Option<std::collections::HashSet<Id>>> = std::sync::Mutex::new(None);
+/// The `Arc` is shared with the client, so a frame that changes nothing
+/// costs a refcount bump rather than a copy of the whole set.
+static FRIENDS: std::sync::Mutex<Option<std::sync::Arc<std::collections::HashSet<Id>>>> = std::sync::Mutex::new(None);
 
-pub fn set_friends(friends: std::collections::HashSet<Id>) {
+pub fn set_friends(friends: std::sync::Arc<std::collections::HashSet<Id>>) {
     if let Ok(mut current) = FRIENDS.lock() {
         *current = Some(friends);
     }

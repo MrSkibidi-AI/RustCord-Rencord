@@ -342,30 +342,37 @@ impl RustCord {
         if !text.contains('@') {
             return Vec::new();
         }
-        let mut names: Vec<String> = Vec::new();
-        for (u, nick) in self.mention_pool(ch) {
-            names.push(user_tag(&u));
-            if let Some(global) = u.global_name.as_deref().filter(|n| !n.is_empty()) {
-                names.push(global.to_string());
+        // Lowercase each name once, not once per comparison per '@' per frame.
+        let mut names: Vec<(String, usize)> = Vec::new();
+        let mut push = |name: &str| {
+            if !name.is_empty() {
+                names.push((name.to_lowercase(), name.chars().count()));
             }
-            if let Some(nick) = nick.filter(|n| !n.is_empty()) {
-                names.push(nick);
+        };
+        for (u, nick) in self.mention_pool(ch) {
+            push(&user_tag(&u));
+            if let Some(global) = u.global_name.as_deref() {
+                push(global);
+            }
+            if let Some(nick) = nick.as_deref() {
+                push(nick);
             }
         }
-        names.retain(|n| !n.is_empty());
-        names.sort_by_key(|n| std::cmp::Reverse(n.chars().count()));
+        names.sort_by_key(|(_, chars)| std::cmp::Reverse(*chars));
+        let longest = names.first().map_or(0, |(_, n)| *n);
         let chars: Vec<char> = text.chars().collect();
         let mut out = Vec::new();
         let mut i = 0;
         while i < chars.len() {
             if chars[i] == '@' && (i == 0 || chars[i - 1].is_whitespace()) {
-                let rest: String = chars[i + 1..].iter().collect();
+                // Only the part a name could cover: long pastes stay linear.
+                let rest: String = chars[i + 1..(i + 1 + longest.max(1) * 2).min(chars.len())].iter().collect();
                 let rest_lower = rest.to_lowercase();
-                for name in &names {
-                    if !rest_lower.starts_with(&name.to_lowercase()) {
+                for (name, len) in &names {
+                    if !rest_lower.starts_with(name.as_str()) {
                         continue;
                     }
-                    let end = i + 1 + name.chars().count();
+                    let end = i + 1 + *len;
                     let after = chars.get(end).copied();
                     if after.map_or(true, |c| c.is_whitespace() || c.is_ascii_punctuation()) {
                         out.push((i, end));

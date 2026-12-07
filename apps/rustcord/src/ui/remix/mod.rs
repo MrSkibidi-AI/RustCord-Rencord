@@ -9,6 +9,8 @@ use eframe::egui::{self, vec2, Color32, Pos2, Rect, Sense, Stroke, TextureHandle
 use image::{Rgba, RgbaImage};
 use raster::{blend, blit, ShapeKind};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 const MAX_SIDE: u32 = 2560;
 const MAX_UNDO: usize = 10;
@@ -74,7 +76,7 @@ enum Kind {
     Pixels,
     Text { text: String, size: f32, mono: bool, color: Color32 },
     Shape { kind: ShapeKind, rounding: f32, color: Color32 },
-    Image { source: RgbaImage, emoji: bool },
+    Image { source: Arc<RgbaImage>, emoji: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -91,17 +93,22 @@ struct Layer {
     id: usize,
     kind: Kind,
     rect: Rect,
-    raster: RgbaImage,
+    /// Shared: an undo snapshot is a refcount bump, not a copy of the picture.
+    /// The first write after a snapshot copies (copy-on-write) only this layer.
+    raster: Arc<RgbaImage>,
     visible: bool,
     dirty: Option<Rect>,
+    /// Bumped on every change, so the layer list rebuilds a thumbnail only
+    /// when the picture actually changed (it used to resample every frame).
+    rev: u64,
     tex: Option<TextureHandle>,
-    thumb: Option<TextureHandle>,
+    thumb: Option<(TextureHandle, u64)>,
 }
 
 impl Layer {
-    fn new(id: usize, kind: Kind, rect: Rect, raster: RgbaImage) -> Self {
+    fn new(id: usize, kind: Kind, rect: Rect, raster: Arc<RgbaImage>) -> Self {
         let (w, h) = raster.dimensions();
-        Self { id, kind, rect, raster, visible: true, dirty: Some(canvas_rect(w, h)), tex: None, thumb: None }
+        Self { id, kind, rect, raster, visible: true, dirty: Some(canvas_rect(w, h)), rev: 0, tex: None, thumb: None }
     }
 
     fn is_pixels(&self) -> bool {
@@ -239,7 +246,7 @@ impl WinState {
 pub struct RemixState {
     pub channel: discord::model::Id,
     pub name: String,
-    original: RgbaImage,
+    original: Arc<RgbaImage>,
     layers: Vec<Layer>,
     active: usize,
     selected: Option<usize>,
@@ -263,9 +270,12 @@ pub struct RemixState {
     line_anchor: Option<Pos2>,
     grab: Option<Grab>,
     shape_start: Option<Pos2>,
-    stroke_seen: Vec<bool>,
-    pending: Option<Receiver<Result<(RgbaImage, bool), String>>>,
-    stamp: Option<(RgbaImage, bool)>,
+    /// Which pixels this stroke already touched (a generation, not a fresh
+    /// `w*h` buffer on every press).
+    stroke_seen: Vec<u32>,
+    stroke_gen: u32,
+    pending: Option<Receiver<Result<(Arc<RgbaImage>, bool), String>>>,
+    stamp: Option<(Arc<RgbaImage>, bool)>,
     pub quality: u8,
     pub scale: usize,
     pub format: usize,
@@ -278,7 +288,10 @@ pub struct RemixState {
     pub hex: String,
     pub gpu: bool,
     canvas_tex: Option<TextureHandle>,
+    checker: Option<TextureHandle>,
     comp_dirty: bool,
+    /// A text/shape rerender held back while a slider or the text box is busy.
+    rerender_due: Option<(usize, Instant)>,
     shape_menu: Option<Pos2>,
     shape_press: Option<f64>,
     layer_rows: Vec<(usize, Rect)>,
@@ -353,12 +366,12 @@ fn push_capped(stack: &mut Vec<Step>, step: Step) {
 
 impl RemixState {
     fn new(channel: discord::model::Id, name: String, image: RgbaImage) -> Self {
-        let image = fit(image);
+        let image = Arc::new(fit(image));
         let (w, h) = image.dimensions();
         Self {
             channel,
             name,
-            original: image.clone(),
+            original: Arc::clone(&image),
             layers: vec![Layer::new(0, Kind::Pixels, canvas_rect(w, h), image)],
             active: 0,
             selected: None,
@@ -383,6 +396,7 @@ impl RemixState {
             grab: None,
             shape_start: None,
             stroke_seen: Vec::new(),
+            stroke_gen: 0,
             pending: None,
             stamp: None,
             quality: 90,
@@ -397,7 +411,9 @@ impl RemixState {
             hex: String::new(),
             gpu: true,
             canvas_tex: None,
+            checker: None,
             comp_dirty: true,
+            rerender_due: None,
             shape_menu: None,
             shape_press: None,
             layer_rows: Vec::new(),
@@ -436,10 +452,24 @@ impl RemixState {
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { layers: self.layers.clone(), active: self.active, selected: self.selected, canvas: self.canvas }
+        let mut layers = self.layers.clone();
+        for layer in &mut layers {
+            // Undo stores pixels, not GPU handles: cloning a texture per step
+            // kept a full-resolution VRAM copy alive until it fell off the stack.
+            layer.tex = None;
+            layer.thumb = None;
+        }
+        Snapshot { layers, active: self.active, selected: self.selected, canvas: self.canvas }
     }
 
-    fn restore(&mut self, s: Snapshot) {
+    fn restore(&mut self, mut s: Snapshot) {
+        // The snapshot shares textures that may have been updated since; let
+        // the next sync upload the restored pixels instead of showing the new
+        // ones through the old handles.
+        for layer in &mut s.layers {
+            layer.tex = None;
+            layer.thumb = None;
+        }
         self.layers = s.layers;
         self.active = s.active;
         self.selected = s.selected;
@@ -523,13 +553,16 @@ impl RemixState {
         let r = region.unwrap_or(canvas_rect(w, h));
         let layer = &mut self.layers[idx];
         layer.dirty = Some(layer.dirty.map_or(r, |d| d.union(r)));
-        self.comp_dirty = true;
+        layer.rev = layer.rev.wrapping_add(1);
     }
 
     fn mark_all(&mut self) {
         for i in 0..self.layers.len() {
             self.mark(i, None);
         }
+        // A structural change (order, visibility, add/remove, crop, undo) may
+        // leave no dirty pixel behind, so the CPU view must recompose fully.
+        self.comp_dirty = true;
     }
 
     fn insert_layer(&mut self, at: usize, layer: Layer) {
@@ -541,12 +574,18 @@ impl RemixState {
     /// Paint and fill go to the active pixel layer, so a paint on a text or shape layer starts a new pixel layer.
     fn begin_paint(&mut self) {
         self.push_undo();
-        self.stroke_seen.clear();
+        // New generation instead of clearing a w*h buffer: a 2560² press used
+        // to zero 6.5 MB before the first dab.
+        self.stroke_gen = self.stroke_gen.wrapping_add(1);
+        if self.stroke_gen == 0 {
+            self.stroke_seen.fill(0);
+            self.stroke_gen = 1;
+        }
         if !self.layers[self.active].is_pixels() {
             let id = self.fresh_id();
             let (w, h) = self.canvas;
             let at = self.active + 1;
-            self.insert_layer(at, Layer::new(id, Kind::Pixels, canvas_rect(w, h), RgbaImage::new(w, h)));
+            self.insert_layer(at, Layer::new(id, Kind::Pixels, canvas_rect(w, h), Arc::new(RgbaImage::new(w, h))));
             self.selected = None;
         }
     }
@@ -556,7 +595,7 @@ impl RemixState {
         let id = self.fresh_id();
         let (w, h) = self.canvas;
         let at = self.active + 1;
-        self.insert_layer(at, Layer::new(id, Kind::Pixels, canvas_rect(w, h), RgbaImage::new(w, h)));
+        self.insert_layer(at, Layer::new(id, Kind::Pixels, canvas_rect(w, h), Arc::new(RgbaImage::new(w, h))));
         self.selected = None;
         self.update_status("Layer added.");
     }
@@ -568,7 +607,7 @@ impl RemixState {
         let raster = render_object(&kind, w, h);
         let id = self.fresh_id();
         let at = self.active + 1;
-        self.insert_layer(at, Layer::new(id, kind, rect, raster));
+        self.insert_layer(at, Layer::new(id, kind, rect, Arc::new(raster)));
         self.selected = Some(id);
     }
 
@@ -600,18 +639,63 @@ impl RemixState {
     fn rerender(&mut self, idx: usize) {
         let (w, h) = px(self.layers[idx].rect);
         let raster = render_object(&self.layers[idx].kind, w, h);
-        self.layers[idx].raster = raster;
+        self.layers[idx].raster = Arc::new(raster);
         self.mark(idx, None);
     }
 
+    #[cfg(test)]
     fn set_rect(&mut self, idx: usize, rect: Rect) {
         let rect = snap(rect);
         let resized = px(rect) != px(self.layers[idx].rect);
         self.layers[idx].rect = rect;
+        // A rect change can leave old pixels outside the new one in CPU mode.
+        self.comp_dirty = true;
         if resized {
             self.rerender(idx);
-        } else {
+        }
+    }
+
+    /// A stretch frame: the painter scales the existing raster, so the object
+    /// does not re-render (and re-resample) on every pointer move.
+    fn set_rect_live(&mut self, idx: usize, rect: Rect) {
+        let rect = snap(rect);
+        if self.layers[idx].rect != rect {
+            self.layers[idx].rect = rect;
             self.comp_dirty = true;
+            // The CPU composite draws the raster unscaled, so it needs the
+            // re-render now; GPU mode stretches the texture and catches up on release.
+            if !self.gpu {
+                self.rerender(idx);
+            }
+        }
+    }
+
+    /// After a stretch: bring the raster up to the new size once.
+    fn sync_raster(&mut self, idx: usize) {
+        if px(self.layers[idx].rect) != self.layers[idx].raster.dimensions() {
+            self.rerender(idx);
+        }
+    }
+
+    fn rerender_selected(&mut self) {
+        if let Some(idx) = self.selected_index() {
+            self.rerender(idx);
+        }
+    }
+
+    /// Hold a text/shape rerender back for a moment (a slider or typing would
+    /// otherwise rasterise the whole layer on every tick).
+    fn defer_rerender(&mut self, idx: usize, after: Duration) {
+        self.rerender_due = Some((self.layers[idx].id, Instant::now() + after));
+    }
+
+    fn flush_rerender(&mut self, force: bool) {
+        let Some((id, at)) = self.rerender_due else { return };
+        if force || Instant::now() >= at {
+            self.rerender_due = None;
+            if let Some(idx) = self.layer_index(id) {
+                self.rerender(idx);
+            }
         }
     }
 
@@ -648,13 +732,17 @@ impl RemixState {
         self.remember(color);
     }
 
-    fn set_rounding(&mut self, rounding: f32) {
+    fn set_rounding(&mut self, rounding: f32, live: bool) {
         self.rounding = rounding;
-        self.edit_selected(|kind| {
-            if let Kind::Shape { rounding: r, .. } = kind {
-                *r = rounding;
+        let Some(idx) = self.selected_index() else { return };
+        if let Kind::Shape { rounding: r, .. } = &mut self.layers[idx].kind {
+            *r = rounding;
+            if live {
+                self.defer_rerender(idx, Duration::from_millis(40));
+            } else {
+                self.rerender(idx);
             }
-        });
+        }
     }
 
     fn set_shape(&mut self, shape: ShapeKind) {
@@ -667,14 +755,14 @@ impl RemixState {
     }
 
     fn set_text(&mut self, text: String) {
-        self.edit_selected(|kind| {
-            if let Kind::Text { text: t, .. } = kind {
-                *t = text;
-            }
-        });
+        let Some(idx) = self.selected_index() else { return };
+        if let Kind::Text { text: t, .. } = &mut self.layers[idx].kind {
+            *t = text;
+            self.defer_rerender(idx, Duration::from_millis(80));
+        }
     }
 
-    fn set_text_size(&mut self, size: f32) {
+    fn set_text_size(&mut self, size: f32, live: bool) {
         self.text_size = size;
         let Some(idx) = self.selected_index() else { return };
         let ratio = match &mut self.layers[idx].kind {
@@ -687,7 +775,15 @@ impl RemixState {
         };
         let rect = self.layers[idx].rect;
         self.layers[idx].rect = Rect::from_min_size(rect.min, rect.size() * ratio);
-        self.rerender(idx);
+        // The old pixels may stick out past the new rect; the CPU view has to
+        // clear them, so it recomposes (GPU just draws the smaller texture).
+        self.comp_dirty = true;
+        if live {
+            // The object stretches on screen; the glyphs catch up shortly.
+            self.defer_rerender(idx, Duration::from_millis(80));
+        } else {
+            self.rerender(idx);
+        }
     }
 
     fn set_mono(&mut self, mono: bool) {
@@ -747,7 +843,7 @@ impl RemixState {
         }
         if upper.visible {
             let (ox, oy) = (upper.rect.min.x.round() as i64, upper.rect.min.y.round() as i64);
-            blit(&mut self.layers[below].raster, &upper.raster, ox, oy);
+            blit(Arc::make_mut(&mut self.layers[below].raster), &upper.raster, ox, oy);
         }
         self.active = below;
         self.mark_all();
@@ -798,11 +894,16 @@ impl RemixState {
 
     fn dot(&mut self, x: f32, y: f32, radius: f32, erase: bool, alpha: u8) {
         let color = self.color.to_array();
+        let gen = self.stroke_gen;
         let cx = x.round() as i32;
         let cy = y.round() as i32;
         let r = radius.max(0.5);
         let ri = r.ceil() as i32;
         let (w, h) = self.layers[self.active].raster.dimensions();
+        // Copy-on-write: this copies the layer once, at the first dab after a
+        // snapshot, instead of every snapshot copying every layer.
+        let seen = &mut self.stroke_seen;
+        let raster = Arc::make_mut(&mut self.layers[self.active].raster);
         for yy in (cy - ri).max(0)..=(cy + ri).min(h as i32 - 1) {
             for xx in (cx - ri).max(0)..=(cx + ri).min(w as i32 - 1) {
                 let dx = (xx - cx) as f32;
@@ -812,11 +913,11 @@ impl RemixState {
                 }
                 // Each pixel takes a stroke once, so opacity does not build up along it.
                 let i = yy as usize * w as usize + xx as usize;
-                if self.stroke_seen[i] {
+                if seen[i] == gen {
                     continue;
                 }
-                self.stroke_seen[i] = true;
-                let p = self.layers[self.active].raster.get_pixel_mut(xx as u32, yy as u32);
+                seen[i] = gen;
+                let p = raster.get_pixel_mut(xx as u32, yy as u32);
                 if erase {
                     *p = Rgba([0, 0, 0, 0]);
                 } else {
@@ -829,7 +930,7 @@ impl RemixState {
     fn stroke(&mut self, from: Pos2, to: Pos2, erase: bool, alpha: u8) {
         let (w, h) = self.layers[self.active].raster.dimensions();
         if self.stroke_seen.len() != (w * h) as usize {
-            self.stroke_seen = vec![false; (w * h) as usize];
+            self.stroke_seen = vec![0; (w * h) as usize];
         }
         let dist = (to - from).length();
         let step = (self.brush * 0.35).max(1.0);
@@ -850,7 +951,7 @@ impl RemixState {
     fn fill(&mut self, start: Pos2, tolerance: u8, alpha: u8) {
         let idx = self.active;
         let color = self.color.to_array();
-        let img = &mut self.layers[idx].raster;
+        let img = Arc::make_mut(&mut self.layers[idx].raster);
         let (w, h) = img.dimensions();
         if start.x < 0.0 || start.y < 0.0 || start.x >= w as f32 || start.y >= h as f32 {
             return;
@@ -894,7 +995,7 @@ impl RemixState {
         self.push_undo();
         for layer in &mut self.layers {
             if layer.is_pixels() {
-                layer.raster = image::imageops::crop_imm(&layer.raster, x, y, w, h).to_image();
+                layer.raster = Arc::new(image::imageops::crop_imm(&*layer.raster, x, y, w, h).to_image());
                 layer.rect = canvas_rect(w, h);
             } else {
                 layer.rect = layer.rect.translate(vec2(-(x as f32), -(y as f32)));
@@ -931,21 +1032,93 @@ impl RemixState {
         out
     }
 
+    /// Only `w*h` at (`x0`,`y0`): a brush dab in CPU mode used to recompose the
+    /// whole canvas and re-upload it.
+    fn composed_region(&self, x0: u32, y0: u32, w: u32, h: u32) -> RgbaImage {
+        let mut out = RgbaImage::new(w, h);
+        for layer in self.layers.iter().filter(|l| l.visible) {
+            let ox = layer.rect.min.x.round() as i64;
+            let oy = layer.rect.min.y.round() as i64;
+            let (lw, lh) = layer.raster.dimensions();
+            for (x, y, p) in out.enumerate_pixels_mut() {
+                let sx = x0 as i64 + x as i64 - ox;
+                let sy = y0 as i64 + y as i64 - oy;
+                if sx < 0 || sy < 0 || sx >= lw as i64 || sy >= lh as i64 {
+                    continue;
+                }
+                let q = layer.raster.get_pixel(sx as u32, sy as u32);
+                if q[3] != 0 {
+                    blend(p, q.0, 255);
+                }
+            }
+        }
+        out
+    }
+
+    /// The visible colour at a canvas point, without composing the whole image.
+    fn pixel_at(&self, p: Pos2) -> Option<Color32> {
+        let (w, h) = self.canvas;
+        if p.x < 0.0 || p.y < 0.0 || p.x >= w as f32 || p.y >= h as f32 {
+            return None;
+        }
+        let (x, y) = (p.x.floor() as i64, p.y.floor() as i64);
+        let mut out = Rgba([0, 0, 0, 0]);
+        for layer in self.layers.iter().filter(|l| l.visible) {
+            let ox = layer.rect.min.x.round() as i64;
+            let oy = layer.rect.min.y.round() as i64;
+            let (sx, sy) = (x - ox, y - oy);
+            if sx < 0 || sy < 0 || sx >= layer.raster.width() as i64 || sy >= layer.raster.height() as i64 {
+                continue;
+            }
+            let q = layer.raster.get_pixel(sx as u32, sy as u32);
+            if q[3] != 0 {
+                blend(&mut out, q.0, 255);
+            }
+        }
+        Some(Color32::from_rgb(out[0], out[1], out[2]))
+    }
+
+    /// The canvas-space region any visible layer needs repainted, in CPU mode.
+    fn dirty_region(&self) -> Option<Rect> {
+        self.layers.iter().filter(|l| l.visible).filter_map(|l| {
+            // Dirty rects are layer-local; the CPU texture is canvas-sized.
+            l.dirty.map(|d| d.translate(l.rect.min.to_vec2()))
+        }).reduce(|a, b| a.union(b))
+    }
+
     /// Pushes changed pixels to the screen: one composite in CPU mode, region uploads per layer in GPU mode.
     fn sync(&mut self, ctx: &egui::Context) {
         if self.gpu {
             for layer in &mut self.layers {
                 upload_layer(ctx, layer);
             }
-        } else if self.comp_dirty || self.layers.iter().any(|l| l.dirty.is_some()) {
-            let image = color_image(&self.composed());
-            for layer in &mut self.layers {
-                layer.dirty = None;
-            }
-            if self.canvas_tex.is_none() {
-                self.canvas_tex = Some(ctx.load_texture("remix-canvas", image, egui::TextureOptions::LINEAR));
-            } else if let Some(tex) = self.canvas_tex.as_mut() {
-                tex.set(image, egui::TextureOptions::LINEAR);
+        } else {
+            let (cw, ch) = self.canvas;
+            let resize = self.canvas_tex.as_ref().map_or(true, |t| t.size() != [cw as usize, ch as usize]);
+            if self.comp_dirty || resize {
+                let image = color_image(&self.composed());
+                for layer in &mut self.layers {
+                    layer.dirty = None;
+                }
+                if self.canvas_tex.is_none() {
+                    self.canvas_tex = Some(ctx.load_texture("remix-canvas", image, egui::TextureOptions::LINEAR));
+                } else if let Some(tex) = self.canvas_tex.as_mut() {
+                    tex.set(image, egui::TextureOptions::LINEAR);
+                }
+            } else if let Some(r) = self.dirty_region() {
+                let x0 = r.min.x.max(0.0).floor() as u32;
+                let y0 = r.min.y.max(0.0).floor() as u32;
+                let x1 = (r.max.x.ceil().max(0.0) as u32).min(cw);
+                let y1 = (r.max.y.ceil().max(0.0) as u32).min(ch);
+                if x1 > x0 && y1 > y0 {
+                    let sub = self.composed_region(x0, y0, x1 - x0, y1 - y0);
+                    if let Some(tex) = self.canvas_tex.as_mut() {
+                        tex.set_partial([x0 as usize, y0 as usize], color_image(&sub), egui::TextureOptions::LINEAR);
+                    }
+                }
+                for layer in &mut self.layers {
+                    layer.dirty = None;
+                }
             }
         }
         self.comp_dirty = false;
@@ -976,7 +1149,7 @@ fn upload_layer(ctx: &egui::Context, layer: &mut Layer) {
     if (x0, y0, x1, y1) == (0, 0, w, h) {
         tex.set(color_image(&layer.raster), egui::TextureOptions::LINEAR);
     } else {
-        let sub = image::imageops::crop_imm(&layer.raster, x0, y0, x1 - x0, y1 - y0).to_image();
+        let sub = image::imageops::crop_imm(&*layer.raster, x0, y0, x1 - x0, y1 - y0).to_image();
         tex.set_partial([x0 as usize, y0 as usize], color_image(&sub), egui::TextureOptions::LINEAR);
     }
 }
@@ -997,6 +1170,21 @@ fn thumb_image(layer: &Layer) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([tw, th], &bytes)
 }
 
+/// A 2×2 checker of 10px squares, repeated under the image.
+fn checker_image() -> egui::ColorImage {
+    let mut bytes = vec![255u8; 20 * 20 * 4];
+    for y in 0..20usize {
+        for x in 0..20usize {
+            let c = if ((x / 10) + (y / 10)) % 2 == 1 { 200 } else { 235 };
+            let i = (y * 20 + x) * 4;
+            bytes[i] = c;
+            bytes[i + 1] = c;
+            bytes[i + 2] = c;
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied([20, 20], &bytes)
+}
+
 #[derive(PartialEq)]
 enum Action {
     None,
@@ -1007,21 +1195,58 @@ enum Action {
 }
 
 impl RustCord {
-    /// Poll a chat image that was downloaded for Remix.
+    /// Poll a chat image that was downloaded for Remix, and any export worker.
     pub fn remix_tick(&mut self) {
-        let Some(rx) = self.remix_pending.take() else { return };
-        match rx.try_recv() {
-            Ok(Ok(image)) => {
-                if let Some((channel, name)) = self.remix_pending_name.take() {
-                    self.open_remix_image(channel, name, image);
+        if let Some(rx) = self.remix_pending.take() {
+            match rx.try_recv() {
+                Ok(Ok(image)) => {
+                    if let Some((channel, name)) = self.remix_pending_name.take() {
+                        self.open_remix_image(channel, name, image);
+                    }
+                }
+                Ok(Err(e)) => {
+                    self.remix_pending_name = None;
+                    self.toast(format!("Couldn't open that image: {e}"), true);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.remix_pending = Some(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.remix_pending_name = None,
+            }
+        }
+        if let Some(rx) = self.remix_export.take() {
+            match rx.try_recv() {
+                Ok(Ok(done)) => {
+                    // The clipboard wants the UI thread; the encode did not.
+                    copy_image(&done.pixels);
+                    match done.action {
+                        ExportAction::Attach => {
+                            self.add_upload_bytes(done.channel, done.name, done.bytes);
+                            self.toast("Remix attached and copied to the clipboard.", false);
+                            self.remix = None;
+                        }
+                        ExportAction::Save => {
+                            let text = match done.saved {
+                                Some(Ok(())) => format!("Saved {} to Pictures and copied it.", done.name),
+                                Some(Err(e)) => format!("Couldn't save: {e}"),
+                                None => String::new(),
+                            };
+                            if let Some(st) = &mut self.remix {
+                                st.update_status(&text);
+                            }
+                        }
+                        ExportAction::Copy => self.toast("Remix copied to the clipboard.", false),
+                    }
+                }
+                Ok(Err(e)) => {
+                    if let Some(st) = &mut self.remix {
+                        st.status = format!("Couldn't export: {e}");
+                    }
+                    self.toast(format!("Couldn't export: {e}"), true);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.remix_export = Some(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.toast("Couldn't export: the worker stopped.", true);
                 }
             }
-            Ok(Err(e)) => {
-                self.remix_pending_name = None;
-                self.toast(format!("Couldn't open that image: {e}"), true);
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => self.remix_pending = Some(rx),
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.remix_pending_name = None,
         }
     }
 
@@ -1033,17 +1258,25 @@ impl RustCord {
     pub fn open_remix_upload(&mut self, channel: discord::model::Id, index: usize) {
         let Some(upload) = self.uploads.get(&channel).and_then(|list| list.get(index)) else { return };
         let name = upload.name.clone();
-        let bytes = match &upload.data {
-            discord::model::UploadData::Memory(bytes) => bytes.to_vec(),
-            discord::model::UploadData::Disk(path) => match std::fs::read(path) {
-                Ok(bytes) => bytes,
-                Err(e) => return self.toast(format!("Couldn't read {}: {e}", path.display()), true),
-            },
-        };
-        match image::load_from_memory(&bytes) {
-            Ok(image) => self.open_remix_image(channel, name, image.to_rgba8()),
-            Err(e) => self.toast(format!("Couldn't decode that image: {e}"), true),
-        }
+        let data = upload.data.clone();
+        // Reading and decoding a 20 MB screenshot on the UI thread froze the
+        // window; the chat-image path already did this on a worker.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<RgbaImage, String> {
+                let bytes = match data {
+                    discord::model::UploadData::Memory(bytes) => bytes.to_vec(),
+                    discord::model::UploadData::Disk(path) => {
+                        std::fs::read(&path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?
+                    }
+                };
+                image::load_from_memory(&bytes).map(|image| image.to_rgba8()).map_err(|e| format!("Couldn't decode that image: {e}"))
+            })();
+            let _ = tx.send(result);
+        });
+        self.remix_pending = Some(rx);
+        self.remix_pending_name = Some((channel, name));
+        self.toast("Opening the image for Remix…", false);
     }
 
     /// Remix a picture from chat; the bytes come from its URL.
@@ -1065,6 +1298,15 @@ impl RustCord {
 
     pub fn remix_ui(&mut self, ctx: &egui::Context) {
         let Some(mut st) = self.remix.take() else { return };
+        st.flush_rerender(false);
+        if st.rerender_due.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(30));
+        }
+        if st.pending.is_some() {
+            // A stamp is loading off-thread: keep frames coming so it lands
+            // without waiting for the user to move the mouse.
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
         if let Some(rx) = &st.pending {
             match rx.try_recv() {
                 Ok(Ok((image, sticker))) => {
@@ -1256,38 +1498,28 @@ impl RustCord {
                 self.remix = None;
                 return;
             }
-            Action::Attach => match encode(&st) {
-                Ok((name, bytes)) => {
-                    copy_image(&st.composed());
-                    self.add_upload_bytes(st.channel, name, bytes);
-                    self.toast("Remix attached and copied to the clipboard.", false);
-                    self.remix = None;
-                    return;
-                }
-                Err(e) => self.toast(format!("Couldn't export: {e}"), true),
-            },
-            Action::Save => match encode(&st) {
-                Ok((name, bytes)) => {
-                    let dir = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).map(|p| p.join("Pictures").join("RustCord Remix"));
-                    let Some(dir) = dir else {
-                        self.toast("Couldn't find your Pictures folder.", true);
-                        self.remix = Some(st);
-                        return;
-                    };
-                    let _ = std::fs::create_dir_all(&dir);
-                    match std::fs::write(dir.join(&name), &bytes) {
-                        Ok(()) => {
-                            copy_image(&st.composed());
-                            st.update_status(&format!("Saved {name} to Pictures and copied it."));
-                        }
-                        Err(e) => st.update_status(&format!("Couldn't save: {e}")),
+            Action::Attach => {
+                st.flush_rerender(true);
+                self.remix_export = Some(export(&st, ExportAction::Attach, None));
+                st.update_status("Exporting…");
+            }
+            Action::Save => {
+                let dir = std::env::var_os("USERPROFILE")
+                    .map(std::path::PathBuf::from)
+                    .map(|p| p.join("Pictures").join("RustCord Remix"));
+                match dir {
+                    Some(dir) => {
+                        st.flush_rerender(true);
+                        self.remix_export = Some(export(&st, ExportAction::Save, Some(dir)));
+                        st.update_status("Saving…");
                     }
+                    None => self.toast("Couldn't find your Pictures folder.", true),
                 }
-                Err(e) => self.toast(format!("Couldn't export: {e}"), true),
-            },
+            }
             Action::Copy => {
-                copy_image(&st.composed());
-                self.toast("Remix copied to the clipboard.", false);
+                st.flush_rerender(true);
+                self.remix_export = Some(export(&st, ExportAction::Copy, None));
+                st.update_status("Exporting…");
             }
             Action::None => {}
         }
@@ -1374,7 +1606,10 @@ fn options_bar(ui: &mut egui::Ui, st: &mut RemixState) {
                 st.undo_for_selection();
             }
             if resp.changed() {
-                st.set_text_size(size);
+                st.set_text_size(size, resp.dragged());
+            }
+            if resp.drag_stopped() {
+                st.rerender_selected();
             }
             let mut mono = st.mono;
             if ui.checkbox(&mut mono, "Code font").changed() {
@@ -1388,7 +1623,10 @@ fn options_bar(ui: &mut egui::Ui, st: &mut RemixState) {
                 st.undo_for_selection();
             }
             if resp.changed() {
-                st.set_rounding(rounding);
+                st.set_rounding(rounding, resp.dragged());
+            }
+            if resp.drag_stopped() {
+                st.rerender_selected();
             }
             ui.label(egui::RichText::new(format!("{} (right-click or hold for shapes)", st.shape.label())).color(Color32::GRAY));
         }
@@ -1428,7 +1666,7 @@ fn bottom_bar(ui: &mut egui::Ui, st: &mut RemixState, action: &mut Action) {
     egui::ComboBox::from_id_salt("remix_render").selected_text(if st.gpu { "GPU" } else { "CPU" }).show_ui(ui, |ui| {
         let mut gpu = st.gpu;
         ui.selectable_value(&mut gpu, true, "GPU").on_hover_text("Layers are drawn as separate textures; only changed areas upload.");
-        ui.selectable_value(&mut gpu, false, "CPU").on_hover_text("Every change re-composites the whole canvas on the CPU.");
+        ui.selectable_value(&mut gpu, false, "CPU").on_hover_text("The canvas is composited on the CPU; only changed areas upload.");
         if gpu != st.gpu {
             st.set_gpu(gpu);
         }
@@ -1616,6 +1854,9 @@ fn right_panel(ui: &mut egui::Ui, st: &mut RemixState, stickers: &[(discord::mod
             if resp.changed() {
                 st.set_text(text);
             }
+            if resp.lost_focus() {
+                st.rerender_selected();
+            }
             ui.separator();
         } else if st.tool == RemixTool::Text {
             ui.add(egui::TextEdit::multiline(&mut st.text).hint_text("Type, then click the image").desired_rows(3).desired_width(f32::INFINITY));
@@ -1623,18 +1864,26 @@ fn right_panel(ui: &mut egui::Ui, st: &mut RemixState, stickers: &[(discord::mod
         }
         if st.tool == RemixTool::Emoji {
             ui.label(egui::RichText::new("Discord emoji").size(12.0).color(Color32::GRAY));
-            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("remix_emoji").max_height(220.0).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (_, emojis) in crate::emoji_data::CATEGORIES.iter() {
-                        for (emoji, _) in emojis.iter().take(40) {
-                            let url = crate::emoji::twemoji_url(emoji);
-                            if ui.add(egui::ImageButton::new(egui::Image::new(url).fit_to_exact_size(vec2(24.0, 24.0)))).clicked() {
-                                fetch_stamp(st, crate::emoji::twemoji_url(emoji), false);
+            let urls = emoji_urls();
+            const COLS: usize = 8;
+            let rows = urls.len().div_ceil(COLS);
+            egui::ScrollArea::vertical().drag_to_scroll(false).id_salt("remix_emoji").max_height(220.0).show_rows(
+                ui,
+                28.0,
+                rows,
+                |ui, range| {
+                    for row in range {
+                        ui.horizontal(|ui| {
+                            for i in row * COLS..(row * COLS + COLS).min(urls.len()) {
+                                let url = &urls[i];
+                                if ui.add(egui::ImageButton::new(egui::Image::new(url.clone()).fit_to_exact_size(vec2(24.0, 24.0)))).clicked() {
+                                    fetch_stamp(st, url.clone(), false);
+                                }
                             }
-                        }
+                        });
                     }
-                });
-            });
+                },
+            );
             ui.separator();
         }
         if st.tool == RemixTool::Sticker {
@@ -1685,15 +1934,24 @@ fn layer_row(ui: &mut egui::Ui, st: &mut RemixState, i: usize) {
     if i >= st.layers.len() {
         return;
     }
-    let image = thumb_image(&st.layers[i]);
-    let size = image.size;
-    let layer = &mut st.layers[i];
-    if let Some(tex) = layer.thumb.as_mut() {
-        tex.set(image, egui::TextureOptions::LINEAR);
-    } else {
-        layer.thumb = Some(ui.ctx().load_texture("remix-thumb", image, egui::TextureOptions::LINEAR));
+    let rev = st.layers[i].rev;
+    // Rebuild the 28px preview only when the layer changed; this used to
+    // resample every layer and upload every thumbnail, every frame.
+    let stale = st.layers[i].thumb.as_ref().map_or(true, |(_, at)| *at != rev);
+    if stale {
+        let image = thumb_image(&st.layers[i]);
+        let layer = &mut st.layers[i];
+        if let Some((tex, at)) = layer.thumb.as_mut() {
+            tex.set(image, egui::TextureOptions::LINEAR);
+            *at = rev;
+        } else {
+            let tex = ui.ctx().load_texture("remix-thumb", image, egui::TextureOptions::LINEAR);
+            layer.thumb = Some((tex, rev));
+        }
     }
-    let thumb_id = layer.thumb.as_ref().map(|t| t.id());
+    let layer = &mut st.layers[i];
+    let size = layer.thumb.as_ref().map_or([1, 1], |(t, _)| t.size());
+    let thumb_id = layer.thumb.as_ref().map(|(t, _)| t.id());
     let visible = layer.visible;
     let icon = layer.icon();
     let label = layer.label();
@@ -1894,20 +2152,24 @@ fn canvas(ui: &mut egui::Ui, st: &mut RemixState, ctx: &egui::Context) {
     painter.rect_filled(canvas_rect, 4.0, Color32::from_rgb(30, 31, 34));
     let view = image_rect.intersect(canvas_rect);
     if view.is_positive() {
-        let square = 10.0;
-        painter.rect_filled(view, 0.0, Color32::from_gray(235));
-        let x0 = ((view.min.x - image_rect.min.x) / square).floor() as i32;
-        let x1 = ((view.max.x - image_rect.min.x) / square).ceil() as i32;
-        let y0 = ((view.min.y - image_rect.min.y) / square).floor() as i32;
-        let y1 = ((view.max.y - image_rect.min.y) / square).ceil() as i32;
-        for iy in y0..y1 {
-            for ix in x0..x1 {
-                if (ix + iy) % 2 == 0 {
-                    continue;
-                }
-                let cell = Rect::from_min_size(image_rect.min + vec2(ix as f32, iy as f32) * square, vec2(square, square)).intersect(view);
-                painter.rect_filled(cell, 0.0, Color32::from_gray(200));
-            }
+        // One repeating texture instead of thousands of per-frame rectangles:
+        // a 2×2 checker of 10px squares, so two cells are 20px.
+        if st.checker.is_none() {
+            let options = egui::TextureOptions {
+                magnification: egui::TextureFilter::Nearest,
+                minification: egui::TextureFilter::Nearest,
+                wrap_mode: egui::TextureWrapMode::Repeat,
+                ..Default::default()
+            };
+            st.checker = Some(ctx.load_texture("remix-checker", checker_image(), options));
+        }
+        if let Some(tex) = &st.checker {
+            let cell = 20.0;
+            let uv = Rect::from_min_max(
+                ((view.min - image_rect.min) / cell).to_pos2(),
+                ((view.max - image_rect.min) / cell).to_pos2(),
+            );
+            painter.image(tex.id(), view, uv, Color32::WHITE);
         }
     }
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -2034,11 +2296,8 @@ fn tool_input(st: &mut RemixState, ctx: &egui::Context, resp: &egui::Response, p
         RemixTool::Dropper => {
             if resp.clicked() {
                 if let Some(p) = pointer {
-                    let (w, h) = st.canvas;
-                    if p.x >= 0.0 && p.y >= 0.0 && (p.x as u32) < w && (p.y as u32) < h {
-                        let image = st.composed();
-                        let px = image.get_pixel(p.x as u32, p.y as u32);
-                        st.pick_color(Color32::from_rgb(px[0], px[1], px[2]));
+                    if let Some(color) = st.pixel_at(p) {
+                        st.pick_color(color);
                     }
                 }
             }
@@ -2089,9 +2348,14 @@ fn object_grab(st: &mut RemixState, resp: &egui::Response, pointer: Option<Pos2>
             st.grab = Some(Grab { pushed: g.pushed || any_move, ..g });
             if let Some(idx) = st.layer_index(g.id) {
                 let rect = resized(g.start, &g, moved);
-                st.set_rect(idx, rect);
+                // Scale the existing raster while the pointer moves; the
+                // object re-renders once when the stretch ends.
+                st.set_rect_live(idx, rect);
             }
         } else {
+            if let Some(idx) = st.layer_index(g.id) {
+                st.sync_raster(idx);
+            }
             st.grab = None;
         }
     }
@@ -2263,6 +2527,22 @@ fn tool_button(
     resp
 }
 
+/// Every picker emoji's image URL, built once (the grid used to format 320
+/// URLs on every frame).
+fn emoji_urls() -> &'static Vec<String> {
+    use std::sync::OnceLock;
+    static URLS: OnceLock<Vec<String>> = OnceLock::new();
+    URLS.get_or_init(|| {
+        let mut out = Vec::new();
+        for (_, emojis) in crate::emoji_data::CATEGORIES.iter() {
+            for (emoji, _) in emojis.iter().take(40) {
+                out.push(crate::emoji::twemoji_url(emoji));
+            }
+        }
+        out
+    })
+}
+
 /// A hover emoji, picked from the same lists as the emoji picker.
 fn random_emoji(seed: u64) -> &'static str {
     let total: usize = crate::emoji_data::CATEGORIES.iter().map(|(_, list)| list.len()).sum();
@@ -2301,24 +2581,77 @@ fn color_image(image: &RgbaImage) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw())
 }
 
-fn encode(st: &RemixState) -> Result<(String, Vec<u8>), String> {
-    let factor = SCALES[st.scale].1;
-    let composed = st.composed();
+/// What a finished export should do with itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExportAction {
+    Attach,
+    Save,
+    Copy,
+}
+
+/// A finished encode, made on a worker so Copy/Attach/Save never freeze the UI.
+pub struct Exported {
+    pub action: ExportAction,
+    pub channel: discord::model::Id,
+    pub name: String,
+    pub bytes: Vec<u8>,
+    /// The unscaled composite, for the clipboard.
+    pub pixels: RgbaImage,
+    /// `Save` only: whether the file was written.
+    pub saved: Option<Result<(), String>>,
+}
+
+/// The pixels an export needs, shared with the worker (rasters are `Arc`s).
+struct ExportParts {
+    layers: Vec<(Arc<RgbaImage>, Rect, bool)>,
+    canvas: (u32, u32),
+    name: String,
+    format: usize,
+    scale: usize,
+    quality: u8,
+}
+
+fn export_parts(st: &RemixState) -> ExportParts {
+    ExportParts {
+        layers: st.layers.iter().map(|l| (Arc::clone(&l.raster), l.rect, l.visible)).collect(),
+        canvas: st.canvas,
+        name: st.name.clone(),
+        format: st.format,
+        scale: st.scale,
+        quality: st.quality,
+    }
+}
+
+fn compose_parts(parts: &ExportParts) -> RgbaImage {
+    let (w, h) = parts.canvas;
+    let mut out = RgbaImage::new(w, h);
+    for (raster, rect, visible) in &parts.layers {
+        if *visible {
+            blit(&mut out, raster.as_ref(), rect.min.x.round() as i64, rect.min.y.round() as i64);
+        }
+    }
+    out
+}
+
+/// Encode `composed` for the chosen format and scale. Pure: the worker and the
+/// tests both call it.
+fn encode_parts(parts: &ExportParts, composed: &RgbaImage) -> Result<(String, Vec<u8>), String> {
+    let factor = SCALES[parts.scale].1;
     let image = if (factor - 1.0).abs() < 0.001 {
-        composed
+        composed.clone()
     } else {
         image::imageops::resize(
-            &composed,
+            composed,
             ((composed.width() as f32 * factor) as u32).max(1),
             ((composed.height() as f32 * factor) as u32).max(1),
             image::imageops::FilterType::Lanczos3,
         )
     };
-    let stem = std::path::Path::new(&st.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "remix".into());
-    let ext = FORMATS[st.format].1;
+    let stem = std::path::Path::new(&parts.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "remix".into());
+    let ext = FORMATS[parts.format].1;
     let name = format!("{stem}-remix.{ext}");
     let mut out = Vec::new();
-    match st.format {
+    match parts.format {
         1 => {
             let mut rgb = image::RgbImage::new(image.width(), image.height());
             for (p, q) in image.pixels().zip(rgb.pixels_mut()) {
@@ -2329,7 +2662,7 @@ fn encode(st: &RemixState) -> Result<(String, Vec<u8>), String> {
                     (p[2] as f32 * a + 255.0 * (1.0 - a)) as u8,
                 ]);
             }
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, st.quality)
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, parts.quality)
                 .encode_image(&image::DynamicImage::ImageRgb8(rgb))
                 .map_err(|e| e.to_string())?;
         }
@@ -2350,6 +2683,32 @@ fn encode(st: &RemixState) -> Result<(String, Vec<u8>), String> {
         }
     }
     Ok((name, out))
+}
+
+#[cfg(test)]
+fn encode(st: &RemixState) -> Result<(String, Vec<u8>), String> {
+    encode_parts(&export_parts(st), &st.composed())
+}
+
+/// Compose and encode on a worker thread; `remix_tick` finishes the job.
+fn export(st: &RemixState, action: ExportAction, dir: Option<std::path::PathBuf>) -> Receiver<Result<Exported, String>> {
+    let parts = export_parts(st);
+    let channel = st.channel;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = (|| -> Result<Exported, String> {
+            let composed = compose_parts(&parts);
+            let (name, bytes) = encode_parts(&parts, &composed)?;
+            let saved = dir.map(|dir| {
+                std::fs::create_dir_all(&dir)
+                    .and_then(|_| std::fs::write(dir.join(&name), &bytes))
+                    .map_err(|e| e.to_string())
+            });
+            Ok(Exported { action, channel, name, bytes, pixels: composed, saved })
+        })();
+        let _ = tx.send(result);
+    });
+    rx
 }
 
 fn fit(image: RgbaImage) -> RgbaImage {
@@ -2378,7 +2737,7 @@ fn fetch_stamp(st: &mut RemixState, url: String, sticker: bool) {
             .and_then(|r| r.error_for_status().map_err(|e| e.to_string()))
             .and_then(|r| r.bytes().map_err(|e| e.to_string()))
             .and_then(|bytes| image::load_from_memory(&bytes).map_err(|e| e.to_string()))
-            .map(|image| (image.to_rgba8(), sticker));
+            .map(|image| (Arc::new(image.to_rgba8()), sticker));
         let _ = tx.send(result);
     });
     st.pending = Some(rx);
@@ -2534,7 +2893,7 @@ mod tests {
     fn flood_fill_stops_at_a_wall() {
         let mut st = state();
         for y in 0..8 {
-            st.layers[0].raster.put_pixel(4, y, Rgba([0, 0, 0, 255]));
+            Arc::make_mut(&mut st.layers[0].raster).put_pixel(4, y, Rgba([0, 0, 0, 255]));
         }
         st.fill(Pos2::new(0.0, 0.0), 0, 255);
         assert_eq!(px_at(&st, 3, 7)[3], 255);
@@ -2781,6 +3140,22 @@ mod tests {
         assert!(name.ends_with("-remix.png"));
     }
 
+    #[test]
+    fn worker_export_returns_the_same_pixels_and_bytes() {
+        let mut st = state();
+        st.color = Color32::from_rgb(10, 20, 30);
+        dab(&mut st, 0.0, 0.0, false, 255);
+        let finished = export(&st, ExportAction::Copy, None)
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker answers")
+            .expect("encodes");
+        assert_eq!(finished.pixels.dimensions(), st.canvas);
+        assert_eq!(&finished.pixels.get_pixel(0, 0).0[..3], &[10, 20, 30]);
+        assert_eq!(&finished.bytes[..4], b"\x89PNG");
+        assert_eq!(finished.name, "test-remix.png");
+        assert!(finished.saved.is_none(), "Copy writes no file");
+    }
+
     fn canvas_frame(ctx: &egui::Context, st: &mut RemixState, time: f64, events: Vec<egui::Event>) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
@@ -2797,7 +3172,7 @@ mod tests {
     fn space_drag_pans_on_every_move_until_release() {
         let ctx = egui::Context::default();
         let mut st = state();
-        st.layers[0].raster = RgbaImage::from_pixel(64, 64, image::Rgba([200, 30, 30, 255]));
+        st.layers[0].raster = Arc::new(RgbaImage::from_pixel(64, 64, image::Rgba([200, 30, 30, 255])));
         st.canvas = (64, 64);
         st.mark_all();
         let start = Pos2::new(400.0, 300.0);
@@ -2850,5 +3225,89 @@ mod tests {
         assert_eq!(parse_hex("#ff0000"), Some(Color32::from_rgb(255, 0, 0)));
         assert_eq!(parse_hex("ff0000"), Some(Color32::from_rgb(255, 0, 0)));
         assert_eq!(parse_hex("bad"), None);
+    }
+
+    #[test]
+    fn undo_snapshots_share_pixels_until_a_stroke() {
+        let mut st = state();
+        let before = Arc::clone(&st.layers[0].raster);
+        st.push_undo();
+        assert!(Arc::ptr_eq(&before, &st.layers[0].raster), "the snapshot is a refcount, not a copy");
+        st.begin_paint();
+        st.stroke(Pos2::new(2.0, 2.0), Pos2::new(2.0, 2.0), false, 255);
+        assert!(!Arc::ptr_eq(&before, &st.layers[0].raster), "the first dab copies this layer once");
+        assert_eq!(before.get_pixel(2, 2)[3], 0, "the snapshot still has the old pixels");
+    }
+
+    #[test]
+    fn a_second_stroke_can_paint_the_same_pixel_again() {
+        let mut st = state();
+        st.color = Color32::from_rgb(255, 0, 0);
+        dab(&mut st, 3.0, 3.0, false, 255);
+        st.color = Color32::from_rgb(0, 0, 255);
+        dab(&mut st, 3.0, 3.0, false, 255);
+        assert_eq!(px_at(&st, 3, 3), [0, 0, 255, 255], "the new stroke is not blocked by the last one");
+    }
+
+    #[test]
+    fn cpu_region_upload_matches_the_full_composite() {
+        let mut st = state();
+        st.color = Color32::from_rgb(0, 200, 0);
+        dab(&mut st, 2.0, 2.0, false, 255);
+        let full = st.composed();
+        let region = st.composed_region(1, 1, 3, 3);
+        for y in 0..3 {
+            for x in 0..3 {
+                assert_eq!(region.get_pixel(x, y), full.get_pixel(x + 1, y + 1));
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_dirty_region_is_in_canvas_space() {
+        let mut st = state();
+        st.add_layer();
+        let idx = st.active;
+        for layer in &mut st.layers {
+            layer.dirty = None;
+        }
+        st.layers[idx].rect = Rect::from_min_size(Pos2::new(10.0, 20.0), vec2(4.0, 4.0));
+        st.mark(idx, Some(Rect::from_min_size(Pos2::new(1.0, 2.0), vec2(2.0, 2.0))));
+        assert_eq!(st.dirty_region(), Some(Rect::from_min_size(Pos2::new(11.0, 22.0), vec2(2.0, 2.0))));
+    }
+
+    #[test]
+    fn shrinking_text_recomposes_the_cpu_canvas() {
+        let mut st = state();
+        st.text = "Hello".into();
+        st.add_text(Pos2::new(0.0, 0.0));
+        st.set_gpu(false);
+        st.comp_dirty = false;
+        st.set_text_size(20.0, false);
+        assert!(st.comp_dirty, "old pixels outside the smaller rect must be cleared");
+    }
+
+    #[test]
+    fn cpu_mode_uploads_only_the_dirty_region_after_a_dab() {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        st.set_gpu(false);
+        canvas_frame(&ctx, &mut st, 1.0, vec![]);
+        assert!(!st.comp_dirty, "the first frame composites the whole canvas");
+        st.begin_paint();
+        st.stroke(Pos2::new(2.0, 2.0), Pos2::new(3.0, 3.0), false, 255);
+        assert!(!st.comp_dirty, "a dab is a pixel change, not a structural one");
+        assert!(st.dirty_region().is_some());
+        canvas_frame(&ctx, &mut st, 2.0, vec![]);
+        assert!(st.layers.iter().all(|l| l.dirty.is_none()), "the region upload clears it");
+        assert_eq!(px_at(&st, 2, 2)[3], 255);
+    }
+
+    #[test]
+    fn checker_is_the_light_and_dark_pair() {
+        let image = checker_image();
+        assert_eq!(image.size, [20, 20]);
+        assert_eq!(image.pixels[0], Color32::from_gray(235));
+        assert_eq!(image.pixels[10], Color32::from_gray(200));
     }
 }

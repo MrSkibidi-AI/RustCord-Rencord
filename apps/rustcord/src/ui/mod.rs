@@ -83,10 +83,61 @@ pub const HEADER: f32 = 48.0;
 /// Space kept free under the server and channel lists for the floating user panel.
 pub const USER_PANEL_SPACE: f32 = 72.0;
 
+/// Whether a streaming app is running, via the process snapshot (no subprocess).
+#[cfg(windows)]
+fn streaming_app_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = false;
+    if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+        loop {
+            let name = String::from_utf16_lossy(&entry.szExeFile);
+            let name = name.trim_end_matches('\0').to_ascii_lowercase();
+            if ["obs64.exe", "obs32.exe", "streamlabs", "xsplit", "vmix"].iter().any(|app| name.contains(app)) {
+                found = true;
+                break;
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(snapshot) };
+    found
+}
+
 impl RustCord {
-    /// Discord-style title bar: where you are in the middle, window buttons on
-    /// the right; drag to move, double-click to maximise.
+    /// Hand Rencord the friends set. Rebuilding the `HashSet` every frame was
+    /// a needless allocation; it changes only when relationships do.
+    pub(crate) fn friends_tick(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for (id, rel) in &self.store.relationships {
+            id.0.hash(&mut hasher);
+            rel.kind.hash(&mut hasher);
+        }
+        let sig = hasher.finish();
+        if sig != self.friends_sig {
+            self.friends_sig = sig;
+            self.friends_set = std::sync::Arc::new(
+                self.store.relationships.iter().filter(|(_, r)| r.kind == 1).map(|(id, _)| *id).collect(),
+            );
+        }
+        rencord::set_friends(self.friends_set.clone());
+    }
+
     /// Watch for OBS/Streamlabs/XSplit/vMix and turn Streamer Mode on once.
+    /// A process snapshot costs about a millisecond; spawning `tasklist` here
+    /// every three seconds was a visible hitch on the UI thread.
     pub(crate) fn auto_streamer_tick(&mut self) {
         if !self.prefs.auto_streamer || self.streamer_check_at.elapsed() < std::time::Duration::from_secs(3) {
             return;
@@ -94,13 +145,7 @@ impl RustCord {
         self.streamer_check_at = std::time::Instant::now();
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            let output = std::process::Command::new("tasklist")
-                .args(["/FO", "CSV", "/NH"])
-                .creation_flags(0x0800_0000)
-                .output();
-            let running = output.map(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase()).unwrap_or_default();
-            let now = ["obs64.exe", "obs32.exe", "streamlabs", "xsplit", "vmix"].iter().any(|name| running.contains(name));
+            let now = streaming_app_running();
             if now && !self.streamer_app_running && !self.prefs.streamer_mode {
                 self.prefs.streamer_mode = true;
                 self.save_prefs();
@@ -142,6 +187,8 @@ impl RustCord {
             });
     }
 
+    /// Discord-style title bar: where you are in the middle, window buttons on
+    /// the right; drag to move, double-click to maximise.
     pub fn title_bar(&mut self, ctx: &egui::Context) {        let t = self.theme.clone();
         let location: Option<(Option<String>, String)> = match self.screen {
             Screen::Login => Some((None, "RustCord".into())),

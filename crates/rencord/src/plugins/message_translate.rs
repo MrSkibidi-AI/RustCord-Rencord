@@ -50,13 +50,7 @@ fn fetch(text: &str, target: &str) -> Option<(String, String, f64)> {
         &[("client", "gtx"), ("sl", "auto"), ("tl", target), ("dt", "t"), ("dj", "1"), ("q", text)],
     )
     .ok()?;
-    let response = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .ok()?
-        .get(url)
-        .send()
-        .ok()?;
+    let response = client().get(url).send().ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -66,6 +60,18 @@ fn fetch(text: &str, target: &str) -> Option<(String, String, f64)> {
         return None;
     }
     Some((translated, body.src.trim().to_ascii_lowercase(), body.confidence))
+}
+
+/// One pooled client: a fresh one per message meant a DNS lookup and TLS
+/// handshake per thread, and scrolling a channel spawned a burst of them.
+fn client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::blocking::Client::new())
+    })
 }
 
 /// Comma-separated ids, e.g. `"123, 456"`.
@@ -189,7 +195,16 @@ impl Plugin for MessageTranslate {
         }
 
         // Not cached yet: fetch once, in the background (this runs every frame).
-        if self.in_flight.lock().ok().is_some_and(|mut s| s.insert(msg.id)) {
+        // At most a few at a time: a fast scroll used to start one thread and
+        // one TLS handshake per visible message.
+        const MAX_IN_FLIGHT: usize = 3;
+        {
+            let Ok(mut flight) = self.in_flight.lock() else { return None };
+            if flight.len() >= MAX_IN_FLIGHT || !flight.insert(msg.id) {
+                return None;
+            }
+        }
+        {
             let text = msg.content.clone();
             let target = cx.settings.text("targetLanguage").trim().to_ascii_lowercase();
             let excluded = languages(&cx.settings.text("excludedLanguages"));
