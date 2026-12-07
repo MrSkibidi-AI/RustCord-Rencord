@@ -138,6 +138,13 @@ struct Snapshot {
     canvas: (u32, u32),
 }
 
+/// One undo step: a full state for edits that change pixels, or only the layer
+/// order for a reorder (full copies of every raster on a drop froze the editor).
+enum Step {
+    Full(Snapshot),
+    Order(Vec<usize>),
+}
+
 /// A move or stretch of the selected object. `edges` is [left, top, right, bottom].
 #[derive(Clone, Copy)]
 struct Grab {
@@ -238,8 +245,8 @@ pub struct RemixState {
     selected: Option<usize>,
     canvas: (u32, u32),
     next_id: usize,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     pub tool: RemixTool,
     pub color: Color32,
     pub brush: f32,
@@ -265,6 +272,7 @@ pub struct RemixState {
     pub status: String,
     pub zoom: f32,
     pub pan: Vec2,
+    pan_drag: bool,
     pub recent: Vec<Color32>,
     pub hex: String,
     pub gpu: bool,
@@ -335,8 +343,8 @@ fn render_object(kind: &Kind, w: u32, h: u32) -> RgbaImage {
     }
 }
 
-fn push_capped(stack: &mut Vec<Snapshot>, snapshot: Snapshot) {
-    stack.push(snapshot);
+fn push_capped(stack: &mut Vec<Step>, step: Step) {
+    stack.push(step);
     if stack.len() > MAX_UNDO {
         stack.remove(0);
     }
@@ -382,6 +390,7 @@ impl RemixState {
             status: String::new(),
             zoom: 1.0,
             pan: Vec2::ZERO,
+            pan_drag: false,
             recent: vec![Color32::from_rgb(230, 57, 70)],
             hex: String::new(),
             gpu: true,
@@ -438,8 +447,34 @@ impl RemixState {
 
     fn push_undo(&mut self) {
         let s = self.snapshot();
-        push_capped(&mut self.undo, s);
+        push_capped(&mut self.undo, Step::Full(s));
         self.redo.clear();
+    }
+
+    fn ids(&self) -> Vec<usize> {
+        self.layers.iter().map(|l| l.id).collect()
+    }
+
+    /// A reorder leaves every pixel alone, so its undo step is just the id order.
+    fn push_order_undo(&mut self) {
+        let order = self.ids();
+        push_capped(&mut self.undo, Step::Order(order));
+        self.redo.clear();
+    }
+
+    fn apply_order(&mut self, order: &[usize]) {
+        if order.len() != self.layers.len() {
+            return;
+        }
+        let active_id = self.layers[self.active].id;
+        let mut layers = Vec::with_capacity(order.len());
+        for id in order {
+            let Some(pos) = self.layers.iter().position(|l| l.id == *id) else { return };
+            layers.push(self.layers.remove(pos));
+        }
+        self.layers = layers;
+        self.active = self.layer_index(active_id).unwrap_or(0);
+        self.comp_dirty = true;
     }
 
     /// Call before a live edit of the selected object so one drag is one undo step.
@@ -450,18 +485,34 @@ impl RemixState {
     }
 
     pub fn undo(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            let now = self.snapshot();
-            push_capped(&mut self.redo, now);
-            self.restore(prev);
+        match self.undo.pop() {
+            Some(Step::Full(prev)) => {
+                let now = self.snapshot();
+                push_capped(&mut self.redo, Step::Full(now));
+                self.restore(prev);
+            }
+            Some(Step::Order(order)) => {
+                let now = self.ids();
+                push_capped(&mut self.redo, Step::Order(now));
+                self.apply_order(&order);
+            }
+            None => {}
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            let now = self.snapshot();
-            push_capped(&mut self.undo, now);
-            self.restore(next);
+        match self.redo.pop() {
+            Some(Step::Full(next)) => {
+                let now = self.snapshot();
+                push_capped(&mut self.undo, Step::Full(now));
+                self.restore(next);
+            }
+            Some(Step::Order(order)) => {
+                let now = self.ids();
+                push_capped(&mut self.undo, Step::Order(now));
+                self.apply_order(&order);
+            }
+            None => {}
         }
     }
 
@@ -706,12 +757,12 @@ impl RemixState {
         if from == to || from >= self.layers.len() || to >= self.layers.len() {
             return;
         }
-        self.push_undo();
+        self.push_order_undo();
         let active_id = self.layers[self.active].id;
         let layer = self.layers.remove(from);
         self.layers.insert(to, layer);
         self.active = self.layers.iter().position(|l| l.id == active_id).unwrap_or(0);
-        self.mark_all();
+        self.comp_dirty = true; // the draw order changed; the pixels did not
         self.update_status("Layer moved.");
     }
 
@@ -737,10 +788,10 @@ impl RemixState {
         if target >= self.layers.len() {
             return;
         }
-        self.push_undo();
+        self.push_order_undo();
         self.layers.swap(self.active, target);
         self.active = target;
-        self.mark_all();
+        self.comp_dirty = true;
     }
 
     fn dot(&mut self, x: f32, y: f32, radius: f32, erase: bool, alpha: u8) {
@@ -1405,10 +1456,14 @@ fn bottom_bar(ui: &mut egui::Ui, st: &mut RemixState, action: &mut Action) {
 
 fn tools_panel(ui: &mut egui::Ui, st: &mut RemixState, t: &crate::style::Theme) {
     egui::ScrollArea::vertical().drag_to_scroll(false).auto_shrink([false, false]).show(ui, |ui| {
-        for pair in TOOLS.chunks(2) {
+        let gap = 8.0;
+        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        let (cols, cell, pad) = grid_layout(ui.available_width(), gap);
+        for row in TOOLS.chunks(cols) {
             ui.horizontal(|ui| {
-                for (tool, tip) in pair {
-                    let resp = tool_button(ui, *tool, st.tool == *tool, t.accent, t.text_normal, tip);
+                ui.add_space(pad);
+                for (tool, tip) in row {
+                    let resp = tool_button(ui, *tool, st.tool == *tool, t.accent, t.text_normal, tip, cell);
                     if *tool == RemixTool::Shape {
                         shape_button(ui, st, &resp);
                     }
@@ -1418,29 +1473,38 @@ fn tools_panel(ui: &mut egui::Ui, st: &mut RemixState, t: &crate::style::Theme) 
                 }
             });
         }
-        ui.separator();
-        for row in PALETTE.chunks(2) {
+        ui.add_space(gap);
+        for row in PALETTE.chunks(cols) {
             ui.horizontal(|ui| {
+                ui.add_space(pad);
                 for &color in row {
-                    if swatch(ui, color, st.color == color) {
+                    if swatch(ui, color, st.color == color, cell) {
                         st.set_color(color);
                     }
                 }
             });
         }
-        ui.separator();
-        ui.label(egui::RichText::new("Recent").size(11.0).color(Color32::GRAY));
+        ui.add_space(gap);
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            ui.label(egui::RichText::new("Recent").size(11.0).color(Color32::GRAY));
+        });
         let recent = st.recent.clone();
-        for row in recent.chunks(2) {
+        for row in recent.chunks(cols) {
             ui.horizontal(|ui| {
+                ui.add_space(pad);
                 for &color in row {
-                    if swatch(ui, color, st.color == color) {
+                    if swatch(ui, color, st.color == color, cell) {
                         st.set_color(color);
                     }
                 }
             });
         }
-        ui.add(egui::TextEdit::singleline(&mut st.hex).hint_text("#RRGGBB").desired_width(84.0));
+        ui.horizontal(|ui| {
+            ui.add_space(pad);
+            let width = (ui.available_width() - pad).max(40.0);
+            ui.add_sized(vec2(width, 22.0), egui::TextEdit::singleline(&mut st.hex).hint_text("#RRGGBB"));
+        });
         if let Some(color) = parse_hex(&st.hex) {
             st.set_color(color);
             st.hex.clear();
@@ -1785,13 +1849,24 @@ fn canvas(ui: &mut egui::Ui, st: &mut RemixState, ctx: &egui::Context) {
     let to_image = |p: Pos2| Pos2::new((p.x - image_rect.min.x) / scale, (p.y - image_rect.min.y) / scale);
     let to_screen = |p: Pos2| image_rect.min + p.to_vec2() * scale;
 
-    let space = !ctx.wants_keyboard_input() && ctx.input(|i| i.key_down(egui::Key::Space));
-    let panning = resp.dragged_by(egui::PointerButton::Middle) || (space && resp.dragged_by(egui::PointerButton::Primary));
-    if resp.hovered() && (space || panning) {
-        ctx.set_cursor_icon(if panning { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+    let (space, primary_down, primary_pressed, delta) = ctx.input(|i| {
+        (i.key_down(egui::Key::Space), i.pointer.primary_down(), i.pointer.primary_pressed(), i.pointer.delta())
+    });
+    // Latch the pan on the press: focus changes mid-drag must not end it.
+    if space && primary_pressed && resp.hovered() {
+        st.pan_drag = true;
+    }
+    if !primary_down {
+        st.pan_drag = false;
+    }
+    let panning = st.pan_drag || resp.dragged_by(egui::PointerButton::Middle);
+    if panning {
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if space && resp.hovered() {
+        ctx.set_cursor_icon(egui::CursorIcon::Grab);
     }
     if panning {
-        st.pan += resp.drag_delta();
+        st.pan += delta;
     }
     let (wheel, modifiers, hover) = ui.input(|i| (i.raw_scroll_delta, i.modifiers, i.pointer.hover_pos()));
     if resp.hovered() && wheel != Vec2::ZERO {
@@ -2015,8 +2090,8 @@ fn object_grab(st: &mut RemixState, resp: &egui::Response, pointer: Option<Pos2>
     }
 }
 
-fn tool_button(ui: &mut egui::Ui, tool: RemixTool, selected: bool, accent: Color32, text: Color32, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+fn tool_button(ui: &mut egui::Ui, tool: RemixTool, selected: bool, accent: Color32, text: Color32, tip: &str, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let resp = resp.on_hover_text(tip);
     let p = ui.painter();
     if selected || resp.hovered() {
@@ -2080,11 +2155,21 @@ fn tool_button(ui: &mut egui::Ui, tool: RemixTool, selected: bool, accent: Color
     resp
 }
 
-fn swatch(ui: &mut egui::Ui, color: Color32, selected: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+fn swatch(ui: &mut egui::Ui, color: Color32, selected: bool, size: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let stroke = if selected { Stroke::new(2.0_f32, Color32::WHITE) } else { Stroke::new(1.0_f32, Color32::from_gray(80)) };
     ui.painter().rect(rect, 4.0, color, stroke);
     resp.clicked()
+}
+
+/// Columns, cell size and side padding for a grid with the same gap on every
+/// edge and between cells, filling the panel width.
+fn grid_layout(avail: f32, gap: f32) -> (usize, f32, f32) {
+    let usable = (avail - 2.0 * gap).max(26.0);
+    let cols = (((usable + gap) / (26.0 + gap)).floor() as usize).clamp(1, 4);
+    let cell = ((usable - (cols - 1) as f32 * gap) / cols as f32).clamp(26.0, 40.0);
+    let pad = ((avail - (cols as f32 * cell + (cols - 1) as f32 * gap)) * 0.5).max(0.0);
+    (cols, cell, pad)
 }
 
 fn color_image(image: &RgbaImage) -> egui::ColorImage {
@@ -2450,6 +2535,20 @@ mod tests {
         assert_eq!(ids, vec![0, 1, 2]);
     }
 
+    #[test]
+    fn reordering_a_layer_leaves_every_raster_and_texture_alone() {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        st.add_layer();
+        st.add_layer();
+        st.sync(&ctx);
+        assert!(st.layers.iter().all(|l| l.dirty.is_none()));
+        st.move_layer(0, 2);
+        assert!(st.layers.iter().all(|l| l.dirty.is_none()), "a reorder must not re-upload pixels");
+        assert!(matches!(st.undo.last(), Some(Step::Order(_))), "the undo step is the order, not full rasters");
+        assert!(st.comp_dirty);
+    }
+
     fn run_frame(ctx: &egui::Context, st: &mut RemixState, time: f64, events: Vec<egui::Event>) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(260.0, 420.0))),
@@ -2555,6 +2654,62 @@ mod tests {
         st.format = 0;
         let (name, _) = encode(&st).expect("png");
         assert!(name.ends_with("-remix.png"));
+    }
+
+    fn canvas_frame(ctx: &egui::Context, st: &mut RemixState, time: f64, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| canvas(ui, st, ctx));
+        });
+    }
+
+    #[test]
+    fn space_drag_pans_on_every_move_until_release() {
+        let ctx = egui::Context::default();
+        let mut st = state();
+        st.layers[0].raster = RgbaImage::from_pixel(64, 64, image::Rgba([200, 30, 30, 255]));
+        st.canvas = (64, 64);
+        st.mark_all();
+        let start = Pos2::new(400.0, 300.0);
+        let space = |pressed: bool| egui::Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        canvas_frame(&ctx, &mut st, 1.0, vec![egui::Event::PointerMoved(start)]);
+        canvas_frame(&ctx, &mut st, 1.1, vec![space(true)]);
+        canvas_frame(&ctx, &mut st, 1.2, vec![button(start, true)]);
+        canvas_frame(&ctx, &mut st, 1.3, vec![egui::Event::PointerMoved(start + vec2(10.0, 0.0))]);
+        canvas_frame(&ctx, &mut st, 1.4, vec![egui::Event::PointerMoved(start + vec2(20.0, 0.0))]);
+        // A widget grabbing keyboard focus mid-drag used to stop the pan.
+        ctx.memory_mut(|m| m.request_focus(egui::Id::new("some_field")));
+        assert!(ctx.wants_keyboard_input(), "focus is held for the next frame");
+        canvas_frame(&ctx, &mut st, 1.5, vec![egui::Event::PointerMoved(start + vec2(30.0, 0.0))]);
+        canvas_frame(&ctx, &mut st, 1.6, vec![egui::Event::PointerMoved(start + vec2(40.0, 0.0))]);
+        assert_eq!(st.pan.x, 40.0, "every move pans while Space is held");
+        canvas_frame(&ctx, &mut st, 1.7, vec![space(false)]);
+        canvas_frame(&ctx, &mut st, 1.75, vec![egui::Event::PointerMoved(start + vec2(50.0, 0.0))]);
+        assert_eq!(st.pan.x, 50.0, "the whole drag pans, even if Space is released early");
+        canvas_frame(&ctx, &mut st, 1.8, vec![button(start + vec2(50.0, 0.0), false)]);
+        canvas_frame(&ctx, &mut st, 1.9, vec![egui::Event::PointerMoved(start + vec2(70.0, 0.0))]);
+        assert_eq!(st.pan.x, 50.0, "release ends the pan");
+    }
+
+    #[test]
+    fn toolbar_grid_keeps_one_gap_on_every_edge() {
+        let (cols, cell, pad) = grid_layout(88.0, 8.0);
+        assert_eq!(cols, 2);
+        assert!((cell - 32.0).abs() < 0.01, "two thicker cells fill the 104 px panel");
+        assert!((pad - 8.0).abs() < 0.01);
+        let grid = cols as f32 * cell + (cols - 1) as f32 * 8.0;
+        assert!((88.0 - grid - 2.0 * pad).abs() < 0.01);
     }
 
     #[test]
