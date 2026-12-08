@@ -33,3 +33,7 @@ rustcord.exe.keep
 .claude/
 .vscode/
 .idea/
+
+# Local code graph and assistant state.
+/graphify-out/
+

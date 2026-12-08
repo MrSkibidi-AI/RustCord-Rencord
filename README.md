@@ -17,9 +17,9 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 <a href="#architecture">🏗️ Architecture</a> •
 <a href="#faq">❓ FAQ</a>
 
-[![Release](https://img.shields.io/github/v/release/VRonGitHub/RustCord?label=release&color=5865F2)](https://github.com/VRonGitHub/RustCord/releases)
-[![Downloads](https://img.shields.io/github/downloads/VRonGitHub/RustCord/total?color=3ba55c)](https://github.com/VRonGitHub/RustCord/releases)
-[![Stars](https://img.shields.io/github/stars/VRonGitHub/RustCord?color=f0b232)](https://github.com/VRonGitHub/RustCord/stargazers)
+[![Release](https://img.shields.io/github/v/release/MrSkibidi-AI/RustCord-Rencord?label=release&color=5865F2)](https://github.com/MrSkibidi-AI/RustCord-Rencord/releases)
+[![Downloads](https://img.shields.io/github/downloads/MrSkibidi-AI/RustCord-Rencord/total?color=3ba55c)](https://github.com/MrSkibidi-AI/RustCord-Rencord/releases)
+[![Stars](https://img.shields.io/github/stars/MrSkibidi-AI/RustCord-Rencord?color=f0b232)](https://github.com/MrSkibidi-AI/RustCord-Rencord/stargazers)
 ![Rust](https://img.shields.io/badge/rust-1.88%2B-dea584?logo=rust)
 ![UI](https://img.shields.io/badge/ui-egui%20%2F%20OpenGL-e67e22)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20(experimental)-0078d6)
@@ -33,10 +33,24 @@ No Electron, no browser engine: one small program that looks and feels like Disc
 > RustCord is unofficial and not made or endorsed by Discord. Third-party clients are against
 > Discord's Terms of Service and could get your account flagged. Use it at your own risk.
 
+> [!IMPORTANT]
+> **This is an unofficial fork of [RustCord](https://github.com/VRonGitHub/RustCord) by
+> [MrSkibidi-AI](https://github.com/MrSkibidi-AI)**, not made or endorsed by VRonGitHub.
+> It adds the Rencord plugin ports and the Remix image editor (ported and written by
+> Deepseek V4.1 Flash), plus a performance pass. Get the Windows installer from this fork's
+> [Releases](https://github.com/MrSkibidi-AI/RustCord-Rencord/releases) page.
+>
+> Automatic updates are **off** in this build (the stock updater would replace it with the
+> plugin-less official build). Update by running a newer installer from this fork.
+>
+> Original work: Copyright (c) 2026 VRonGitHub, under the
+> [PolyForm Noncommercial License 1.0.0](LICENSE). This fork stays noncommercial and keeps
+> that license and its Required Notice.
+
 <a id="downloads"></a>
 ## 📦 Downloads
 
-Everything is on the [Releases](https://github.com/VRonGitHub/RustCord/releases) page.
+Everything is on this fork's [Releases](https://github.com/MrSkibidi-AI/RustCord-Rencord/releases) page.
 
 **Windows:** run **`RustCordSetup-<version>.exe`**. Windows 10 (1903 or newer) or Windows 11; no
 administrator rights needed.
@@ -58,7 +72,7 @@ administrator rights needed.
 - RustCord has a notification-area icon, and closing the window leaves it running there, as
   Discord does (turn that off in System → General → Minimize RustCord to System Tray). KDE, XFCE
   and Cinnamon show the icon out of the box; on GNOME, install the AppIndicator extension first.
-- New on Linux, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
+- New on Linux, so please [report problems](https://github.com/MrSkibidi-AI/RustCord-Rencord/issues).
   Check your download with `sha256sum -c RustCord-<version>-linux-x86_64.tar.gz.sha256`.
 
 **macOS (experimental):** download **`RustCord-<version>-macos-universal.dmg`**, open it and drag
@@ -72,7 +86,7 @@ RustCord into Applications. One app for Apple Silicon and Intel Macs, macOS 11 o
 - Chat, voice calls, Rich Presence and the unread badge on the Dock icon work; Go Live screen
   sharing, the camera, video attachments, desktop notifications and spell checking are
   Windows-only for now.
-- New on macOS, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
+- New on macOS, so please [report problems](https://github.com/MrSkibidi-AI/RustCord-Rencord/issues).
   Check your download with `shasum -a 256 -c RustCord-<version>-macos-universal.dmg.sha256`.
 
 <a id="highlights"></a>
@@ -141,7 +155,7 @@ RustCord builds on Windows with the MSVC toolchain.
 **2. Get the code and run it:**
 
 ```powershell
-git clone https://github.com/VRonGitHub/RustCord.git
+git clone https://github.com/MrSkibidi-AI/RustCord-Rencord.git
 cd RustCord
 cargo run --release -- --demo   # demo with simulated servers, no account needed
 cargo run --release             # log in with your Discord account
@@ -367,6 +381,8 @@ are declared with `SettingDef::{bool, text, select}` and RustCord draws their UI
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed
   RustCord on Windows asks for the latest release a minute after it starts and every 6 hours,
   unless you turn them off in Settings → About. It sends nothing about you or your account.
+  **In this fork automatic updates are disabled**, so this build does not contact GitHub at all;
+  update it with a newer installer from this fork's Releases page.
 
 </details>
 
@@ -379,10 +395,9 @@ an entry in **Settings → Apps → Installed apps**. A newer installer updates 
 and keeps your settings and login; it warns before replacing a newer version with an older one.
 
 Its last page asks whether to **keep RustCord up to date automatically** (ticked by default; also
-under **Settings → About**). An installed RustCord then looks for a new release on GitHub a minute
-after it starts and every 6 hours, downloads its installer, checks it against the published
-SHA-256 and installs it silently for the next start; a green **Update Ready!** button in the title
-bar restarts into it.
+under **Settings → About**). In this fork that switch has no effect: the updater is disabled so it
+can't replace the plugin build with the official one. To update, run a newer installer from this
+fork's Releases page; your settings and login are kept.
 
 Uninstalling removes the program, its shortcuts and its Installed apps entry. Your settings and
 login stay unless you tick **Also delete my settings, cache and saved login**.
@@ -458,22 +473,21 @@ icons and behaviour are taken from Discord's web client and rebuilt natively.
 ## 🤝 Contributing
 
 Bug reports, ideas and pull requests are welcome: open an
-[issue](https://github.com/VRonGitHub/RustCord/issues) to start. Before a pull request, please
+[issue](https://github.com/MrSkibidi-AI/RustCord-Rencord/issues) to start. Before a pull request, please
 run `cargo test --workspace` and `cargo clippy --workspace`. By contributing you agree that your
 contribution is released under the project's licence.
 
-Found a security problem? Please [report it privately](https://github.com/VRonGitHub/RustCord/security/advisories/new)
+Found a security problem? Please [report it privately](https://github.com/MrSkibidi-AI/RustCord-Rencord/security/advisories/new)
 instead of opening an issue (see [SECURITY.md](SECURITY.md)).
 
-## ⭐ Star History
+## 🔧 What this fork changes
 
-<a href="https://star-history.com/#VRonGitHub/RustCord&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=VRonGitHub/RustCord&type=Date&theme=dark">
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=VRonGitHub/RustCord&type=Date">
-    <img alt="Star history of RustCord" src="https://api.star-history.com/svg?repos=VRonGitHub/RustCord&type=Date">
-  </picture>
-</a>
+- Adds the Rencord plugin ports (SendTimestamps, Unindent, AnonymiseFileNames, MessageTranslate,
+  SilentTyping, AutoCompress, DragScroll, QuickDelete, ShiftActions, MoreReactions) and **Remix**,
+  an image editor, all ported and written by **Deepseek V4.1 Flash**.
+- Performance pass: copy-on-write undo, dirty-region uploads, worker-side exports and image
+  compression, a process snapshot instead of `tasklist`, and deferred re-renders in Remix.
+- Disables the stock auto-updater, so a newer official installer cannot replace this build.
 
 ## 📜 License
 
