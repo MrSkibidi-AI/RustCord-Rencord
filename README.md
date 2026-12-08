@@ -60,6 +60,9 @@ administrator rights needed.
   `(Get-FileHash -Algorithm SHA256 .\RustCordSetup-<version>.exe).Hash`.
 - Updating is running a newer installer: your settings and login stay.
 
+This fork publishes **only the Windows installer**. The Linux and macOS builds described below are
+[upstream](https://github.com/VRonGitHub/RustCord/releases)'s, without the Rencord ports.
+
 **Linux (experimental):** download **`RustCord-<version>-linux-x86_64.tar.gz`**, unpack it and run
 `./install.sh` (for your account only, no root). It adds RustCord to your app menu;
 `./install.sh --uninstall` removes it again.
